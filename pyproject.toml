@@ -1,11 +1,11 @@
 [build-system]
-requires = ["uv_build>=0.13.14,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 
 [project]
 name = "edgeless"
 version = "0.1.0"
-description = "Normalized multi-dimensional (direct/fft) convolution"
+description = "Fast N-D convolution without edge artefacts: normalized, masked, multithreaded."
 readme = "README.md"
 authors = [
     { name = "Raphael Reme", email = "raphaelreme-dev@protonmail.com" }
@@ -18,7 +18,6 @@ license-files = ["LICENSE"]
 keywords = ["Convolution", "Fast Fourier Transform", "Padding"]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "License :: OSI Approved :: MIT License",
     "Natural Language :: English",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3.11",
@@ -112,6 +111,3 @@ strict = true
 
 [tool.coverage.run]
 source = ["edgeless"]
-
-[tool.typos.default.extend-words]
-Tung = "Tung"
