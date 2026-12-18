@@ -1,0 +1,33 @@
+"""edgeless: a fast, FFT-based N-D convolution that handles the outside of your data properly.
+
+Two public functions, re-exported here:
+
+* :func:`edgeless.convolve.convolve` -- a "same"-size N-D convolution matching
+  ``scipy.ndimage.convolve`` on its boundary modes, computed with FFTs (so the cost barely depends
+  on the kernel size) in memory-bounded, multithreaded blocks over the axes that are not convolved.
+* :func:`edgeless.gaussian.gaussian_filter` -- a separable Gaussian filter layered on top, roughly
+  the ``scipy.ndimage.gaussian_filter`` interface.
+
+On top of ndimage, :func:`convolve` adds:
+
+* ``mode='ignore'`` (the default): the outside of the array is not data. With ``normalize=False``
+  this is plain zero padding; with ``normalize=True`` the border is ignored and re-weighted
+  instead of darkened.
+* ``normalize=True``: divide each output by the sum of the kernel weights landing on valid samples
+  (not the ignored outside, not masked samples).
+* ``invalid_mask``: ignore holes, NaNs or saturated samples and fill them from their valid
+  neighbours (use with ``normalize=True``).
+
+>>> import numpy as np
+>>> from edgeless import convolve, gaussian_filter
+>>> image = 1.0 + np.random.default_rng(0).random((256, 256))
+>>> yy, xx = np.ogrid[-7:8, -7:8]
+>>> disk = (yy**2 + xx**2 <= 7.0**2).astype(float)
+>>> blurred = convolve(image, disk, normalize=True)  # border-aware disk blur
+>>> smoothed = gaussian_filter(image, sigma=5.0)  # border-aware Gaussian blur
+"""
+
+from edgeless.convolve import convolve
+from edgeless.gaussian import gaussian_filter
+
+__all__ = ["convolve", "gaussian_filter"]

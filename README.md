@@ -1,0 +1,80 @@
+# edgeless
+
+[![License](https://img.shields.io/github/license/raphaelreme/edgeless)](https://github.com/raphaelreme/edgeless/raw/main/LICENSE)
+[![PyPi](https://img.shields.io/pypi/v/edgeless)](https://pypi.org/project/edgeless/)
+[![Python](https://img.shields.io/pypi/pyversions/edgeless)](https://pypi.org/project/edgeless/)
+[![Downloads](https://img.shields.io/pypi/dm/edgeless)](https://pypi.org/project/edgeless/)
+[![Codecov](https://codecov.io/github/raphaelreme/edgeless/graph/badge.svg)](https://codecov.io/github/raphaelreme/edgeless)
+[![Lint and Test](https://github.com/raphaelreme/edgeless/actions/workflows/tests.yml/badge.svg)](https://github.com/raphaelreme/edgeless/actions/workflows/tests.yml)
+
+
+
+**edgeless** is a fast, FFT-based N-D convolution for NumPy that handles what lies *outside* your data properly.
+Like `scipy.ndimage.convolve` it reproduces every boundary mode (`reflect`, `mirror`, `nearest`, `wrap`, `constant`)
+to floating-point precision — and adds a border-aware default, a normalized convolution, and an invalid-sample mask,
+all built on the same fast FFT engine.
+
+## Features
+
+- **`mode="ignore"` (the default)** — the outside of the array is *not* data. With `normalize=False` this is exactly zero padding; with `normalize=True` the border is ignored and the outputs near it are *re-weighted* by the part of the kernel that actually overlaps the data, so smoothing doesn't darken or distort your edges.
+- **`invalid_mask`** — mark holes, NaNs or saturated samples to ignore. Used with `normalize=True`, their outputs (and their neighbours') become averages of the valid samples under a smoothing kernel, so holes get filled from valid data. (Without `normalize=True`, invalid samples are just replaced by 0 and still counted as ordinary data.)
+- **Every `scipy.ndimage` mode**, with ndimage's conventions: a "same"-size output and kernel centre at `kernel[m // 2]`. For these modes normalization simply divides by the kernel sum.
+- **Always returns float** (`float32` for `float32`-and-smaller input, else `float64`), and respects your `axes` order.
+- **Batched, chunked, multithreaded** — axes you don't convolve over are batch axes, split into memory-bounded blocks and spread across your CPU cores.
+
+### What "normalize" means
+
+`normalize=True` divides each output by the sum of the kernel weights that land on **valid** samples — i.e. *not* the ignored outside (`mode="ignore"`) and *not* any `invalid_mask` samples. For the plain ndimage modes with no mask, every sample under the kernel is valid, so this just divides by the kernel sum.
+
+## Usage
+
+```python
+import numpy as np
+from edgeless import convolve, gaussian_filter
+
+image = 1.0 + np.random.default_rng(0).random((256, 256))
+
+# N-D convolution with any kernel. mode="ignore" + normalize=True re-weights the borders.
+yy, xx = np.ogrid[-7:8, -7:8]
+disk = (yy**2 + xx**2 <= 7.0**2).astype(float)  # a uniform disk kernel
+blurred = convolve(image, disk, normalize=True)
+
+# Separable Gaussian filter (like scipy.ndimage.gaussian_filter), border-aware by default.
+smoothed = gaussian_filter(image, sigma=5.0)  # order 0 -> mode="ignore", normalized
+grad_y = gaussian_filter(image, sigma=2.0, order=(1, 0))  # derivative -> mode="reflect", plain conv
+```
+
+## Why it's fast (and light)
+
+- **FFTs scale with the kernel.** The cost barely depends on the kernel size, so edgeless is usually much faster than `scipy.ndimage` — especially in 2-D and 3-D with large kernels — while matching it to floating-point precision (the exception is small 1-D kernels, where direct convolution wins).
+- **Both levels are parallel.** Blocks run across your CPU cores, and the cores left over go to `scipy.fft`'s own threads. `scipy.signal.fftconvolve` parallelizes neither the FFTs nor over chunks.
+- **Boundaries are handled per block, internally.** Each mode's padding is cut to the minimum the FFT needs, applied inside the engine. To get the same boundary handling out of `scipy.signal.fftconvolve` you'd have to pad the whole array yourself first, which is costly in time and memory.
+- **Normalization is cheap.** With no mask it is precomputed and applied directly — no second FFT. With a mask it costs one more FFT (of the validity map) that reuses the same buffers.
+
+## Caveats — negative / derivative kernels with `normalize=True`
+
+Normalization divides by a sum of kernel weights, which is only well-behaved for **non-negative** kernels:
+
+- If the kernel sums to ~0 (any **derivative** kernel), `convolve` raises `ValueError` — no output would be correct.
+- If the kernel has negative weights but sums away from 0, individual outputs whose local valid weight lands near 0 become `NaN` (tunable via `weight_rtol`).
+
+Rule of thumb: keep `normalize=True` for non-negative smoothing kernels, and use `normalize=False` for derivative or negative kernels. (`gaussian_filter` applies this for you: derivative orders are never normalized.)
+
+## Examples
+
+See the [`example/`](example/) folder (`uv run python example/example.py`) for three runnable demos:
+
+- **1-D** — border-aware smoothing of a noisy sine, the zero-padding border artifact, and an
+  `invalid_mask` that drops aberrant samples.
+- **2-D** — a border-aware Gaussian blur of an RGB image (colour axis as a batch axis) next to the
+  zero-padding border artifact.
+- **3-D** — a batched Laplacian-of-Gaussian spot detector on an anisotropic stack of volumes, ~5×
+  faster than an equally-batched `scipy.ndimage.gaussian_laplace` (the FFT cost is flat in kernel
+  size, so the lead grows with the blob size).
+
+| 1-D border artifact & mask | 2-D border-aware blur | Batched 3-D LoG spots |
+|---|---|---|
+| ![1-D](example/images/signal_1d.png) | ![2-D](example/images/dog_blur.png) | ![3-D](example/images/log_spots.png) |
+
+
+
