@@ -75,6 +75,3 @@ See the [`example/`](example/) folder (`uv run python example/example.py`) for t
 | 1-D border artifact & mask | 2-D border-aware blur | Batched 3-D LoG spots |
 |---|---|---|
 | ![1-D](example/images/signal_1d.png) | ![2-D](example/images/dog_blur.png) | ![3-D](example/images/log_spots.png) |
-
-
-
