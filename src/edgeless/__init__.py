@@ -27,7 +27,10 @@ On top of ndimage, :func:`convolve` adds:
 >>> smoothed = gaussian_filter(image, sigma=5.0)  # border-aware Gaussian blur
 """
 
+import importlib.metadata
+
 from edgeless.convolve import convolve
 from edgeless.gaussian import gaussian_filter
 
 __all__ = ["convolve", "gaussian_filter"]
+__version__ = importlib.metadata.version("edgeless")
