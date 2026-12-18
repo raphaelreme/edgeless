@@ -111,3 +111,6 @@ strict = true
 
 [tool.coverage.run]
 source = ["edgeless"]
+
+[tool.typos.default.extend-words]
+nd = "nd"
