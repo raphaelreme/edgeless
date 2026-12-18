@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "edgeless"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fast N-D convolution without edge artefacts: normalized, masked, multithreaded."
 readme = "README.md"
 authors = [
