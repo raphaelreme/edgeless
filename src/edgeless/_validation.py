@@ -87,7 +87,7 @@ def _check_kernel_for_normalization(kernel: np.ndarray, weight_rtol: float, *, n
     if not normalize:  # Not an issue
         return weight_threshold
 
-    abs_sum = np.abs(kernel).sum()
+    abs_sum = np.abs(kernel.sum())
 
     if abs_sum <= sum_abs * 1e-2:  # Probably a derivative filter
         raise ValueError(

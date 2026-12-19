@@ -47,7 +47,7 @@ def _chunk_layout(
         if slices_per_index <= slices_per_chunk:
             return split_axis, min(batch_shape[split_axis], slices_per_chunk // slices_per_index)
 
-    raise AssertionError("unreachable: the last batch axis always fits")
+    raise AssertionError("unreachable: the last batch axis always fits")  # pragma: no cover
 
 
 def _iter_blocks(

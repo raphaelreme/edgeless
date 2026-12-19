@@ -85,6 +85,30 @@ def test_axes_order_respected():
     np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL)
 
 
+def test_constant_cval_separable_only_for_sum_one_kernels():
+    """``mode='constant'`` with ``cval!=0`` is separable iff each kernel sums to 1 (module docstring).
+
+    Sum-1 kernels reproduce the N-D outer-product convolution exactly; arbitrary kernels do not (the
+    corner padding differs), though the separable result always equals the axis-by-axis composition.
+    """
+    rng = np.random.default_rng(40)
+    data = rng.standard_normal((20, 21))
+    g = _gk(1.5)  # a Gaussian: sums to 1
+
+    sep = separable_convolve(data, [g, g], mode="constant", cval=0.7)
+    nd = convolve(data, np.outer(g, g), axes=(0, 1), mode="constant", cval=0.7)
+    np.testing.assert_allclose(sep, nd, rtol=F64_RTOL, atol=F64_ATOL)
+
+    k0, k1 = rng.standard_normal(5), rng.standard_normal(7)  # arbitrary, sum != 1
+    sep_arb = separable_convolve(data, [k0, k1], mode="constant", cval=0.7)
+    nd_arb = convolve(data, np.outer(k0, k1), axes=(0, 1), mode="constant", cval=0.7)
+    assert not np.allclose(sep_arb, nd_arb)  # not separable against the single N-D convolution
+
+    manual = convolve(data, k0, axes=(0,), mode="constant", cval=0.7)
+    manual = convolve(manual, k1, axes=(1,), mode="constant", cval=0.7)
+    np.testing.assert_allclose(sep_arb, manual, rtol=F64_RTOL, atol=F64_ATOL)  # == axis-by-axis
+
+
 def test_per_axis_mode_and_cval():
     rng = np.random.default_rng(4)
     data = rng.standard_normal((30, 31))

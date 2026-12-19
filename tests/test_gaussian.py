@@ -241,6 +241,13 @@ def test_sequence_length_mismatch_raises():
         gaussian_filter(data, sigma=(1.0, 2.0), axes=(0, 1, 2))
 
 
+def test_negative_order_raises():
+    """A negative derivative order is rejected by the vendored ``_gaussian_kernel1d``."""
+    data = np.zeros((20, 21))
+    with pytest.raises(ValueError, match="non-negative"):
+        gaussian_filter(data, 2.0, order=-1)
+
+
 # -- invalid_mask: separable numerator/weights, divided once (any axis count, per-axis modes) ---
 
 
