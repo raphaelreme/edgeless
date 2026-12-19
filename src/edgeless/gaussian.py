@@ -120,7 +120,7 @@ def gaussian_filter(  # noqa: PLR0913
     truncate: float = 4.0,
     axes: tuple[int, ...] | None = None,
     mode: PaddingMode | Sequence[PaddingMode | None] | None = None,
-    cval: float = 0.0,
+    cval: float | Sequence[float] = 0.0,
     invalid_mask: np.ndarray | None = None,
     output: np.ndarray | None = None,
     workers: int | None = None,
@@ -145,8 +145,8 @@ def gaussian_filter(  # noqa: PLR0913
     A derivative axis (``order >= 1``) falls back to ndimage's``mode='reflect'`` as a standard
     convolution. Pass ``mode='constant'`` (with the default ``cval=0``) for a true zero-padded Gaussian.
 
-    ``sigma``, ``order`` and ``mode`` may be given per axis (a sequence matching ``axes``) or as a
-    single value shared by all axes. Axes with ``sigma <= 1e-15`` are skipped (identity).
+    ``sigma``, ``order``, ``mode`` and ``cval`` may be given per axis (a sequence matching ``axes``)
+    or as a single value shared by all axes. Axes with ``sigma <= 1e-15`` are skipped (identity).
 
     Args:
         data (np.ndarray): Input d-dimensional array with any real dtype.
@@ -168,7 +168,7 @@ def gaussian_filter(  # noqa: PLR0913
             ``order``: ``'ignore'`` for a smoothing axis (``order=0``, border re-weighting) and
             ``'reflect'`` for a derivative axis (``order>=1``, matching ``scipy.ndimage``).
             Default: ``None``.
-        cval (float): Value outside the array in ``'constant'`` mode. Must be finite.
+        cval (float | Sequence[float]): Value outside the array in ``'constant'`` mode. Must be finite.
             Default: 0.0.
         invalid_mask (np.ndarray | None): Boolean array, True marks invalid samples to ignore
             (holes, NaNs, saturated pixels). A mask re-weights the output by the valid kernel weight
@@ -195,10 +195,10 @@ def gaussian_filter(  # noqa: PLR0913
             float64 otherwise.
 
     Raises:
-        ValueError: If an axis is out of range or repeated, a ``sigma``/``order``/``mode`` sequence
-            does not match ``axes``, ``output`` does not have ``data.shape`` and the returned dtype,
-            ``cval`` is not finite, or ``invalid_mask`` is given with a non-zero ``order`` on any
-            filtered axis (a mask needs normalization, undefined for a derivative kernel).
+        ValueError: If an axis is out of range or repeated, a ``sigma``/``order``/``mode``/``cval``
+            sequence does not match ``axes``, ``output`` does not have ``data.shape`` and the returned
+            dtype, a ``cval`` is not finite, or ``invalid_mask`` is given with a non-zero ``order`` on
+            any filtered axis (a mask needs normalization, undefined for a derivative kernel).
 
     Examples:
         Border-aware Gaussian blur (the borders are re-weighted, not darkened):
@@ -224,21 +224,22 @@ def gaussian_filter(  # noqa: PLR0913
     sigmas = _normalize_sequence(sigma, len(axes), "sigma")
     orders = _normalize_sequence(order, len(axes), "order")
     modes: list[PaddingMode | None] = _normalize_sequence(mode, len(axes), "mode")
+    cvals = _normalize_sequence(cval, len(axes), "cval")
 
     invalid_mask = _validate_invalid_mask(invalid_mask, data.shape)
     output = _validate_output(output, data.shape, dtype)
 
     # Resolve mode per axis (see the ``mode`` docstring): None picks 'ignore' for a
     # smoothing axis (order=0) and 'reflect' for a derivative (order>0)
-    active: list[tuple[int, float, int, PaddingMode]] = []  # axis, sigma, order, mode
-    for axis, sigma_, order_, mode_ in zip(axes, sigmas, orders, modes, strict=True):
+    active: list[tuple[int, float, int, PaddingMode, float]] = []  # axis, sigma, order, mode, cval
+    for axis, sigma_, order_, mode_, cval_ in zip(axes, sigmas, orders, modes, cvals, strict=True):
         if sigma_ <= _SIGMA_EPS:  # (near) identity: skipped, as in scipy.ndimage
             continue
         rmode = _resolve_mode(mode_, order_)
-        active.append((axis, sigma_, order_, rmode))
+        active.append((axis, sigma_, order_, rmode, cval_))
 
     # A mask only makes sense for smoothing kernel via normalization. (Requires order=0 on every filtered axis.)
-    if invalid_mask is not None and any(order_ != 0 for _, _, order_, _ in active):
+    if invalid_mask is not None and any(order_ != 0 for _, _, order_, _, _ in active):
         raise ValueError(
             "`invalid_mask` requires order 0 on every filtered axis: a mask only helps through "
             "normalization (dividing out the holes), which is undefined for a derivative kernel "
@@ -257,7 +258,6 @@ def gaussian_filter(  # noqa: PLR0913
             invalid_mask,
             active,
             truncate=truncate,
-            cval=cval,
             output=output,
             workers=workers,
             chunk_bytes=chunk_bytes,
@@ -266,7 +266,7 @@ def gaussian_filter(  # noqa: PLR0913
 
     # Separable fast path (no mask): one 1-D convolution per active axis.
     src = data
-    for axis, sigma_, order_, mode_ in active:
+    for axis, sigma_, order_, mode_, cval_ in active:
         radius = int(truncate * sigma_ + 0.5)
         kernel = _gaussian_kernel1d(sigma_, order_, radius)
         convolve(
@@ -274,7 +274,7 @@ def gaussian_filter(  # noqa: PLR0913
             kernel,
             axes=(axis,),
             mode=mode_,
-            cval=cval,
+            cval=cval_,
             # Normalize only when the kernel weights vary ('ignore' borders re-weight the output);
             # the kernel already sums to 1, so a plain mode needs no re-weighting.
             normalize=order_ == 0 and mode_ == "ignore",
@@ -288,13 +288,12 @@ def gaussian_filter(  # noqa: PLR0913
     return output
 
 
-def _gaussian_filter_masked(  # noqa: PLR0913
+def _gaussian_filter_masked(
     data: np.ndarray,
     invalid_mask: np.ndarray,
-    active: list[tuple[int, float, int, PaddingMode]],  # axis, sigma, order (0), mode
+    active: list[tuple[int, float, int, PaddingMode, float]],  # axis, sigma, order (0), mode, cval
     *,
     truncate: float,
-    cval: float,
     output: np.ndarray,
     workers: int | None,
     chunk_bytes: int,
@@ -304,21 +303,21 @@ def _gaussian_filter_masked(  # noqa: PLR0913
 
     The ratio is not separable (there is no per-axis normalization), but the numerator and the
     weights are each a plain convolution with the separable kernel ``G``, so each is one 1-D pass
-    per axis; the division happens once at the end. This reproduces the N-D normalized convolution
-    with the outer-product Gaussian exactly, because every 1-D kernel sums to 1 (order 0, enforced
-    by the caller) -- which also makes constant-``cval`` padding axis by axis equal to padding the
-    N-D array with ``cval``.
+    per axis; the division happens once at the end. With a single mode this reproduces the N-D
+    normalized convolution with the outer-product Gaussian exactly, because every 1-D kernel sums
+    to 1 (order 0, enforced by the caller) -- which also makes constant-``cval`` padding axis by
+    axis equal to padding the N-D array with ``cval``.
 
-    Per-axis modes are allowed: outside the array the validity map is 0 for ``'ignore'``, 1 for
-    ``'constant'`` (the outside is ``cval``, valid data) and follows the mode otherwise -- the same
-    outside weight :func:`edgeless._precompute._border_corrections` adds to an N-D mask convolution.
+    Per-axis modes and cvals are allowed: outside the array the validity map is 0 for ``'ignore'``,
+    1 for ``'constant'`` (the outside is ``cval``, valid data) and follows the mode otherwise -- the
+    same outside weight :func:`edgeless._precompute._border_corrections` adds to an N-D mask convolution.
     """
     dtype = output.dtype
     weights = (~invalid_mask).astype(dtype)  # validity map -> conv(valid, G)
     output[...] = data
     np.copyto(output, 0, where=invalid_mask)  # data * valid (NaNs under the mask are fine)
 
-    for axis, sigma, _, mode in active:
+    for axis, sigma, _, mode, cval in active:
         kernel = _gaussian_kernel1d(sigma, 0, int(truncate * sigma + 0.5))
         # The weights use the same mode as the data, differing only in the outside value: in
         # 'constant' mode the outside is valid (cval=1, a kernel summing to 1 adds its full outside

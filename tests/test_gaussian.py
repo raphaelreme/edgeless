@@ -357,6 +357,52 @@ def test_all_false_mask_equivalent_to_no_mask():
     np.testing.assert_allclose(result, gaussian_filter(data, (2.0, 3.0)))
 
 
+# -- per-axis cval ------------------------------------------------------------------------------
+
+
+def test_per_axis_cval_uniform_matches_scalar_and_ndimage():
+    """A uniform per-axis ``cval`` equals the scalar form and matches ndimage's scalar ``cval``."""
+    rng = np.random.default_rng(30)
+    data = rng.standard_normal((20, 21))
+    seq = gaussian_filter(data, 2.0, mode="constant", cval=(0.7, 0.7))
+    scalar = gaussian_filter(data, 2.0, mode="constant", cval=0.7)
+    np.testing.assert_allclose(seq, scalar, rtol=F64_RTOL, atol=F64_ATOL)
+    expected = ndi.gaussian_filter(data, 2.0, mode="constant", cval=0.7, axes=(0, 1))
+    np.testing.assert_allclose(seq, expected, rtol=F64_RTOL, atol=F64_ATOL)
+
+
+def test_per_axis_cval_distinct_matches_ndimage_1d():
+    """Distinct per-axis ``cval`` equals ndimage's 1-D constant filter applied axis by axis.
+
+    scipy's ``gaussian_filter`` has only a scalar ``cval``, so the reference is built from
+    ``gaussian_filter1d`` with each axis's own ``cval`` (an independent, non-edgeless reference).
+    """
+    rng = np.random.default_rng(31)
+    data = rng.standard_normal((30, 31))
+    result = gaussian_filter(data, (2.0, 3.0), mode="constant", cval=(0.5, -1.0))
+    expected = ndi.gaussian_filter1d(data, 2.0, axis=0, mode="constant", cval=0.5)
+    expected = ndi.gaussian_filter1d(expected, 3.0, axis=1, mode="constant", cval=-1.0)
+    np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL)
+
+
+def test_per_axis_cval_with_mask_uniform_matches_scalar():
+    """In the masked path too, a uniform per-axis ``cval`` reduces to the scalar form."""
+    rng = np.random.default_rng(32)
+    data = rng.standard_normal((30, 31))
+    mask = np.zeros(data.shape, bool)
+    mask[10, 10] = True
+    mask[20:23, 5:8] = True
+    seq = gaussian_filter(data, (2.0, 3.0), mode="constant", cval=(0.7, 0.7), invalid_mask=mask)
+    scalar = gaussian_filter(data, (2.0, 3.0), mode="constant", cval=0.7, invalid_mask=mask)
+    np.testing.assert_allclose(seq, scalar, rtol=F64_RTOL, atol=F64_ATOL, equal_nan=True)
+
+
+def test_cval_sequence_length_mismatch_raises():
+    data = np.zeros((4, 5, 6))
+    with pytest.raises(ValueError, match="cval"):
+        gaussian_filter(data, 2.0, cval=(0.0, 1.0), axes=(0, 1, 2))
+
+
 # -- convolve's output argument ----------------------------------------------------------------
 
 
