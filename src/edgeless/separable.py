@@ -366,7 +366,7 @@ def gaussian_filter(  # noqa: PLR0913
     sigma: float | Sequence[float],
     *,
     order: int | Sequence[int] = 0,
-    truncate: float = 4.0,
+    truncate: float | Sequence[float] = 4.0,
     axes: tuple[int, ...] | None = None,
     mode: PaddingMode | Sequence[PaddingMode | None] | None = None,
     cval: float | Sequence[float] = 0.0,
@@ -395,8 +395,9 @@ def gaussian_filter(  # noqa: PLR0913
     A derivative axis (``order >= 1``) falls back to ndimage's ``mode='reflect'`` as a standard
     convolution. Pass ``mode='constant'`` (with the default ``cval=0``) for a true zero-padded Gaussian.
 
-    ``sigma``, ``order``, ``mode`` and ``cval`` may be given per axis (a sequence matching ``axes``)
-    or as a single value shared by all axes. Axes with ``sigma <= 1e-15`` are skipped (identity).
+    ``sigma``, ``order``, ``truncate``, ``mode`` and ``cval`` may be given per axis (a sequence
+    matching ``axes``) or as a single value shared by all axes. Axes with ``sigma <= 1e-15`` are
+    skipped (identity).
 
     Args:
         data (np.ndarray): Input d-dimensional array with any real dtype.
@@ -408,8 +409,8 @@ def gaussian_filter(  # noqa: PLR0913
             plain convolution (never normalized, ``'reflect'`` padding by default), since derivative
             kernels are not meant for normalization.
             Default: 0.
-        truncate (float): Truncate the kernel at this many standard deviations; the radius is
-            ``int(truncate * sigma + 0.5)``.
+        truncate (float | Sequence[float]): Truncate the kernel at this many standard deviations
+            (the radius is ``int(truncate * sigma + 0.5)``).
             Default: 4.0.
         axes (tuple[int, ...] | None): Axes to filter.
             Default: None (all axes).
@@ -473,6 +474,7 @@ def gaussian_filter(  # noqa: PLR0913
     axes = _resolve_axes(axes, data.ndim, count)
     sigmas = _normalize_sequence(sigma, len(axes), "sigma")
     orders = _normalize_sequence(order, len(axes), "order")
+    truncates = _normalize_sequence(truncate, len(axes), "truncate")
     modes: list[PaddingMode | None] = _normalize_sequence(mode, len(axes), "mode")
     cvals = _normalize_sequence(cval, len(axes), "cval")
     invalid_mask = _validate_invalid_mask(invalid_mask, data.shape)
@@ -484,6 +486,7 @@ def gaussian_filter(  # noqa: PLR0913
     modes = [mode for mode, k in zip(modes, keep, strict=True) if k]
     cvals = [cval for cval, k in zip(cvals, keep, strict=True) if k]
     orders = [order for order, k in zip(orders, keep, strict=True) if k]
+    truncates = [truncate for truncate, k in zip(truncates, keep, strict=True) if k]
     sigmas = [sigma for sigma, k in zip(sigmas, keep, strict=True) if k]
 
     # Resolve modes per axis (see ``mode`` docstring): None picks 'ignore'+normalize for a smoothing axis (order=0)
@@ -502,7 +505,7 @@ def gaussian_filter(  # noqa: PLR0913
     # Build 1D kernels for each filtered axis
     kernels = [
         _gaussian_kernel1d(sigma, order, int(truncate * sigma + 0.5))
-        for sigma, order in zip(sigmas, orders, strict=True)
+        for sigma, order, truncate in zip(sigmas, orders, truncates, strict=True)
     ]
 
     # Normalize only when the kernel weights vary ('ignore' borders re-weight the output); a

@@ -88,6 +88,37 @@ def test_per_axis_matches_axes_subset():
     np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL)
 
 
+def test_per_axis_truncate_uniform_matches_scalar_and_ndimage():
+    """A uniform per-axis ``truncate`` equals the scalar form and matches ndimage's scalar ``truncate``."""
+    rng = np.random.default_rng(16)
+    data = rng.standard_normal((20, 21))
+    seq = gaussian_filter(data, 2.0, mode="reflect", truncate=(3.0, 3.0))
+    scalar = gaussian_filter(data, 2.0, mode="reflect", truncate=3.0)
+    np.testing.assert_allclose(seq, scalar, rtol=F64_RTOL, atol=F64_ATOL)
+    expected = ndi.gaussian_filter(data, 2.0, mode="reflect", truncate=3.0, axes=(0, 1))
+    np.testing.assert_allclose(seq, expected, rtol=F64_RTOL, atol=F64_ATOL)
+
+
+def test_per_axis_truncate_distinct_matches_ndimage_1d():
+    """Distinct per-axis ``truncate`` equals ndimage's 1-D filter applied axis by axis.
+
+    scipy's ``gaussian_filter`` has only a scalar ``truncate`` (hence the distinct kernel sizes give
+    full control over each axis), so the reference is built from ``gaussian_filter1d`` per axis.
+    """
+    rng = np.random.default_rng(17)
+    data = rng.standard_normal((30, 31))
+    result = gaussian_filter(data, 3.0, mode="reflect", truncate=(2.0, 4.0))
+    expected = ndi.gaussian_filter1d(data, 3.0, axis=0, mode="reflect", truncate=2.0)
+    expected = ndi.gaussian_filter1d(expected, 3.0, axis=1, mode="reflect", truncate=4.0)
+    np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL)
+
+
+def test_truncate_sequence_length_mismatch_raises():
+    data = np.zeros((4, 5, 6))
+    with pytest.raises(ValueError, match="truncate"):
+        gaussian_filter(data, 2.0, truncate=(1.0, 2.0), axes=(0, 1, 2))
+
+
 def test_float32_dtype_preserved():
     rng = np.random.default_rng(4)
     data = rng.standard_normal((40, 40)).astype(np.float32)
