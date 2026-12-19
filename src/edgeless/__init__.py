@@ -1,11 +1,13 @@
 """edgeless: a fast, FFT-based N-D convolution that handles the outside of your data properly.
 
-Two public functions, re-exported here:
+Three public functions, re-exported here:
 
 * :func:`edgeless.convolve.convolve` -- a "same"-size N-D convolution matching
   ``scipy.ndimage.convolve`` on its boundary modes, computed with FFTs (so the cost barely depends
   on the kernel size) in memory-bounded, multithreaded blocks over the axes that are not convolved.
-* :func:`edgeless.gaussian.gaussian_filter` -- a separable Gaussian filter layered on top, roughly
+* :func:`edgeless.separable.separable_convolve` -- a separable N-D convolution (one 1-D ``convolve``
+  per axis), the engine for any separable filter.
+* :func:`edgeless.separable.gaussian_filter` -- a separable Gaussian filter layered on top, roughly
   the ``scipy.ndimage.gaussian_filter`` interface.
 
 On top of ndimage, :func:`convolve` adds:
@@ -30,7 +32,7 @@ On top of ndimage, :func:`convolve` adds:
 import importlib.metadata
 
 from edgeless.convolve import convolve
-from edgeless.gaussian import gaussian_filter
+from edgeless.separable import gaussian_filter, separable_convolve
 
-__all__ = ["convolve", "gaussian_filter"]
+__all__ = ["convolve", "gaussian_filter", "separable_convolve"]
 __version__ = importlib.metadata.version("edgeless")

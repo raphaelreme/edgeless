@@ -18,7 +18,7 @@ import pytest
 import scipy.ndimage as ndi
 
 from edgeless import convolve, gaussian_filter
-from edgeless.gaussian import _gaussian_kernel1d
+from edgeless.separable import _gaussian_kernel1d
 
 # Same tolerances as test_match_ndi: ~1e-14 (float64) and ~1e-6 (float32) observed.
 F64_RTOL, F64_ATOL = 1e-6, 1e-9
