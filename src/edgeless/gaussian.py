@@ -10,21 +10,23 @@ edgeless's boundary handling and its block-FFT engine.
 Separability and normalization: with ``mode='ignore'`` and no invalid samples, applying the 1-D
 normalized convolution axis by axis gives *exactly* the N-D normalized convolution with the
 separable Gaussian kernel -- the validity region is the full rectangle, which is separable, so the
-per-axis weight sums multiply to the N-D weight sum. An ``invalid_mask`` is *not* separable, so
-with more than one filtered axis :func:`gaussian_filter` falls back to one exact N-D convolution
-(the outer product of the 1-D kernels, one :func:`convolve` call) and warns; a single filtered
-axis stays on the separable fast path.
+per-axis weight sums multiply to the N-D weight sum. An ``invalid_mask`` makes the *ratio*
+non-separable, but its numerator ``conv(data * valid, G)`` and its weights ``conv(valid, G)`` are
+each a plain (un-normalized) convolution with the separable kernel ``G`` -- so each is still one
+1-D pass per axis, and the single division happens once at the end (see
+:func:`_gaussian_filter_masked`). This stays exact for any number of filtered axes and for per-axis
+modes, with no N-D fallback.
 
-Memory: a single working buffer (the ``output`` array) is allocated. The first pass reads the
-input and writes it; every later pass convolves that buffer in place (``convolve`` supports an
-aliased ``output``), so the filter never allocates a full-size array per axis.
+Memory: the no-mask path allocates a single working buffer (the ``output`` array): the first pass
+reads the input and writes it; every later pass convolves that buffer in place (``convolve``
+supports an aliased ``output``), so it never allocates a full-size array per axis. A mask adds one
+more full-size buffer, the weights ``conv(valid, G)``, convolved in step with the data.
 
 The 1-D kernel is built by :func:`_gaussian_kernel1d`, copied from ``scipy.ndimage._filters``.
 """
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, TypeVar
 
@@ -133,9 +135,9 @@ def gaussian_filter(  # noqa: PLR0913
     normalization and invalid-sample support.
 
     Separable: the N-D Gaussian is applied as N 1-D convolutions (one per filtered axis) instead
-    of a single N-D convolution. The one exception is an ``invalid_mask`` spanning more than one
-    filtered axis, which is not separable and falls back to a single exact (slower) normalized N-D
-    convolution (and warns).
+    of a single N-D convolution. An ``invalid_mask`` keeps the separable cost: the numerator
+    ``conv(data * valid, G)`` and the weights ``conv(valid, G)`` are each one 1-D pass per axis,
+    divided once at the end (two passes per axis instead of one, see module docstring).
 
     Per-axis defaults (``mode=None``): a smoothing axis (``order=0``) uses ``mode='ignore'`` and is
     normalized -- the border is re-weighted by the kernel weight falling inside the array instead of
@@ -169,11 +171,11 @@ def gaussian_filter(  # noqa: PLR0913
         cval (float): Value outside the array in ``'constant'`` mode. Must be finite.
             Default: 0.0.
         invalid_mask (np.ndarray | None): Boolean array, True marks invalid samples to ignore
-            (holes, NaNs, saturated pixels), forwarded to :func:`edgeless.convolve.convolve`. A mask
-            forces normalization on every (smoothing) axis, so holes are re-weighted rather than
-            darkened; it therefore requires ``order=0`` on every filtered axis (a derivative kernel
-            cannot be normalized). Since a mask is not separable, giving one switches to a single
-            exact N-D convolution (slower, see module docstring) and warns.
+            (holes, NaNs, saturated pixels). A mask re-weights the output by the valid kernel weight
+            so holes are filled rather than darkened; it therefore requires ``order=0`` on every
+            filtered axis (a derivative kernel cannot be normalized). It is handled by two separable
+            passes (numerator and weights) divided once at the end, so any number of filtered axes
+            and per-axis modes are supported (see module docstring).
             Shape: broadcastable to ``data.shape``, dtype: bool.
             Default: None.
         output (np.ndarray | None): Destination to write into, instead of allocating. Must have
@@ -195,10 +197,8 @@ def gaussian_filter(  # noqa: PLR0913
     Raises:
         ValueError: If an axis is out of range or repeated, a ``sigma``/``order``/``mode`` sequence
             does not match ``axes``, ``output`` does not have ``data.shape`` and the returned dtype,
-            ``cval`` is not finite, ``invalid_mask`` is given with a non-zero ``order`` on any
-            filtered axis (a mask needs normalization, undefined for a derivative kernel), or
-            ``invalid_mask`` is given with more than one filtered axis and the resolved per-axis modes
-            differ (the exact N-D fallback convolves all axes at once, so it needs a single mode).
+            ``cval`` is not finite, or ``invalid_mask`` is given with a non-zero ``order`` on any
+            filtered axis (a mask needs normalization, undefined for a derivative kernel).
 
     Examples:
         Border-aware Gaussian blur (the borders are re-weighted, not darkened):
@@ -251,9 +251,8 @@ def gaussian_filter(  # noqa: PLR0913
             np.copyto(output, np.nan, where=invalid_mask)
         return output
 
-    if invalid_mask is not None and len(active) > 1:
-        # XXX: could be me done by computing the weight via separable conv?
-        return _gaussian_filter_nd(
+    if invalid_mask is not None:  # the ratio is not separable, but its numerator and weights are
+        return _gaussian_filter_masked(
             data,
             invalid_mask,
             active,
@@ -265,7 +264,7 @@ def gaussian_filter(  # noqa: PLR0913
             weight_rtol=weight_rtol,
         )
 
-    # Separable fast path: one 1-D convolution per active axis.
+    # Separable fast path (no mask): one 1-D convolution per active axis.
     src = data
     for axis, sigma_, order_, mode_ in active:
         radius = int(truncate * sigma_ + 0.5)
@@ -276,10 +275,9 @@ def gaussian_filter(  # noqa: PLR0913
             axes=(axis,),
             mode=mode_,
             cval=cval,
-            # Normalize only when kernel weights vary ('ignore' borders or a mask);
-            # the kernel already sums to 1, so a plain mode with no mask needs no re-weighting.
-            normalize=order_ == 0 and (mode_ == "ignore" or invalid_mask is not None),
-            invalid_mask=invalid_mask,
+            # Normalize only when the kernel weights vary ('ignore' borders re-weight the output);
+            # the kernel already sums to 1, so a plain mode needs no re-weighting.
+            normalize=order_ == 0 and mode_ == "ignore",
             output=output,
             workers=workers,
             chunk_bytes=chunk_bytes,
@@ -290,10 +288,10 @@ def gaussian_filter(  # noqa: PLR0913
     return output
 
 
-def _gaussian_filter_nd(  # noqa: PLR0913
+def _gaussian_filter_masked(  # noqa: PLR0913
     data: np.ndarray,
     invalid_mask: np.ndarray,
-    active: list[tuple[int, float, int, PaddingMode]],  # axis, sigma, order, mode
+    active: list[tuple[int, float, int, PaddingMode]],  # axis, sigma, order (0), mode
     *,
     truncate: float,
     cval: float,
@@ -302,42 +300,55 @@ def _gaussian_filter_nd(  # noqa: PLR0913
     chunk_bytes: int,
     weight_rtol: float | None,
 ) -> np.ndarray:
-    """Exact masked Gaussian: one N-D convolution with the outer product of the 1-D kernels.
+    """Exact masked Gaussian: ``conv(data * valid, G) / conv(valid, G)``, both separable.
 
-    A mask is not separable, so the per-axis passes cannot reproduce the N-D normalized Gaussian;
-    this falls back to a single (slower) N-D ``convolve`` and warns.
+    The ratio is not separable (there is no per-axis normalization), but the numerator and the
+    weights are each a plain convolution with the separable kernel ``G``, so each is one 1-D pass
+    per axis; the division happens once at the end. This reproduces the N-D normalized convolution
+    with the outer-product Gaussian exactly, because every 1-D kernel sums to 1 (order 0, enforced
+    by the caller) -- which also makes constant-``cval`` padding axis by axis equal to padding the
+    N-D array with ``cval``.
 
-    Note: ``convolve`` applies one ``mode`` to every convolved axis, so the resolved per-axis modes must be uniform.
-          Masking only makes sense with normalization and smoothing kernel (caller already checked order is 0).
+    Per-axis modes are allowed: outside the array the validity map is 0 for ``'ignore'``, 1 for
+    ``'constant'`` (the outside is ``cval``, valid data) and follows the mode otherwise -- the same
+    outside weight :func:`edgeless._precompute._border_corrections` adds to an N-D mask convolution.
     """
-    modes = {mode for _, _, _, mode in active}
-    if len(modes) > 1:
-        raise ValueError(
-            "`invalid_mask` with more than one filtered axis needs a single `mode` "
-            f"(the exact N-D fallback convolves all axes at once), got {sorted(modes)}"
+    dtype = output.dtype
+    weights = (~invalid_mask).astype(dtype)  # validity map -> conv(valid, G)
+    output[...] = data
+    np.copyto(output, 0, where=invalid_mask)  # data * valid (NaNs under the mask are fine)
+
+    for axis, sigma, _, mode in active:
+        kernel = _gaussian_kernel1d(sigma, 0, int(truncate * sigma + 0.5))
+        # The weights use the same mode as the data, differing only in the outside value: in
+        # 'constant' mode the outside is valid (cval=1, a kernel summing to 1 adds its full outside
+        # weight); 'ignore' leaves it 0 (invalid), the extension modes carry the inside validity out.
+        weights_cval = 1.0 if mode == "constant" else 0.0
+        convolve(
+            output,
+            kernel,
+            axes=(axis,),
+            mode=mode,
+            cval=cval,
+            output=output,
+            workers=workers,
+            chunk_bytes=chunk_bytes,
+        )
+        convolve(
+            weights,
+            kernel,
+            axes=(axis,),
+            mode=mode,
+            cval=weights_cval,
+            output=weights,
+            workers=workers,
+            chunk_bytes=chunk_bytes,
         )
 
-    warnings.warn(
-        "`invalid_mask` with more than one filtered axis: gaussian_filter falls back to a single "
-        "N-D convolution (slower) to stay exact, as a separable pass cannot honor a mask across axes.",
-        stacklevel=3,
-    )
-
-    nd_kernel = _gaussian_kernel1d(active[0][1], active[0][2], int(truncate * active[0][1] + 0.5))
-    for _, sigma, order, _ in active[1:]:
-        nd_kernel = np.multiply.outer(nd_kernel, _gaussian_kernel1d(sigma, order, int(truncate * sigma + 0.5)))
-
-    convolve(
-        data,
-        nd_kernel,
-        axes=tuple(axis for axis, _, _, _ in active),
-        mode=next(iter(modes)),
-        cval=cval,
-        normalize=True,  # a mask requires order 0 on every axis (checked by the caller) -> normalized
-        invalid_mask=invalid_mask,
-        output=output,
-        workers=workers,
-        chunk_bytes=chunk_bytes,
-        weight_rtol=weight_rtol,
-    )
+    # No valid sample under the kernel -> NaN. The outer-product kernel sums to 1, so the threshold
+    # matches convolve's default (weight_rtol * sum(|kernel|)); weights are >= 0, so no abs() needed.
+    threshold = 1000 * np.finfo(dtype).eps if weight_rtol is None else weight_rtol
+    with np.errstate(divide="ignore", invalid="ignore"):
+        np.divide(output, weights, out=output)
+    np.copyto(output, np.nan, where=weights <= threshold)
     return output

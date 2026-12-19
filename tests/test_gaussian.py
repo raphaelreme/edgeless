@@ -210,7 +210,7 @@ def test_sequence_length_mismatch_raises():
         gaussian_filter(data, sigma=(1.0, 2.0), axes=(0, 1, 2))
 
 
-# -- invalid_mask: exact N-D fallback (multi-axis) vs exact 1-D (single axis) -------------------
+# -- invalid_mask: separable numerator/weights, divided once (any axis count, per-axis modes) ---
 
 
 def _gk(sigma, order=0, truncate=4.0):
@@ -218,8 +218,12 @@ def _gk(sigma, order=0, truncate=4.0):
     return _gaussian_kernel1d(sigma, order, int(truncate * sigma + 0.5))
 
 
-def test_mask_multi_axis_matches_exact_nd_and_warns():
-    """A mask over >1 filtered axis falls back to one N-D convolution with the outer-product kernel."""
+def test_mask_multi_axis_matches_exact_nd():
+    """A mask over >1 filtered axis stays separable and equals the exact N-D outer-product convolution.
+
+    The separable numerator/weights passes reproduce the single N-D normalized convolution, with no
+    fallback and no warning.
+    """
     rng = np.random.default_rng(20)
     data = rng.standard_normal((40, 41))
     mask = np.zeros(data.shape, bool)
@@ -228,8 +232,28 @@ def test_mask_multi_axis_matches_exact_nd_and_warns():
 
     kernel = np.outer(_gk(3.0), _gk(2.0))
     expected = convolve(data, kernel, axes=(0, 1), mode="ignore", normalize=True, invalid_mask=mask)
-    with pytest.warns(UserWarning, match="N-D convolution"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no fallback: the separable masked path must not warn
         result = gaussian_filter(data, (3.0, 2.0), invalid_mask=mask)
+    np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL, equal_nan=True)
+
+
+@pytest.mark.parametrize(("mode", "cval"), [("reflect", 0.0), ("constant", 0.7)])
+def test_mask_multi_axis_non_ignore_mode_matches_exact_nd(mode, cval):
+    """A multi-axis mask in a non-'ignore' uniform mode also equals the exact N-D convolution.
+
+    This pins the per-axis outside-weight handling (the extension for 'reflect', the cval=1 outside
+    weight for 'constant') against the single N-D normalized convolution.
+    """
+    rng = np.random.default_rng(26)
+    data = rng.standard_normal((40, 41))
+    mask = np.zeros(data.shape, bool)
+    mask[20, 20] = True
+    mask[5:8, 30:33] = True
+
+    kernel = np.outer(_gk(3.0), _gk(2.0))
+    expected = convolve(data, kernel, axes=(0, 1), mode=mode, cval=cval, normalize=True, invalid_mask=mask)
+    result = gaussian_filter(data, (3.0, 2.0), mode=mode, cval=cval, invalid_mask=mask)
     np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL, equal_nan=True)
 
 
@@ -289,17 +313,39 @@ def test_mask_fills_nan_holes():
     rng = np.random.default_rng(22)
     data = 1.0 + rng.random((40, 40))
     data[18:22, 18:22] = np.nan
-    with pytest.warns(UserWarning, match="N-D convolution"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the separable masked path must not warn
         result = gaussian_filter(data, (3.0, 3.0), invalid_mask=np.isnan(data))
     assert np.isfinite(result).all()  # holes filled from valid neighbours
 
 
-def test_mask_multi_axis_mixed_modes_raises():
-    data = np.zeros((20, 21))
+def test_mask_multi_axis_mixed_modes():
+    """Per-axis modes are honored with a multi-axis mask (no longer rejected).
+
+    There is no single N-D reference for mixed modes, so this pins the contract against a manual
+    separable computation on ``convolve``: the numerator convolves ``data * valid`` axis by axis
+    with each axis's mode, the weights convolve ``valid`` with the same mode (outside value 1 for
+    'constant', else 0), divided once. It mirrors the implementation but guards the per-axis mode
+    and cval mapping against regressions.
+    """
+    rng = np.random.default_rng(27)
+    data = rng.standard_normal((30, 31))
     mask = np.zeros(data.shape, bool)
-    mask[5, 5] = True
-    with pytest.raises(ValueError, match="single `mode`"):
-        gaussian_filter(data, (2.0, 2.0), mode=("reflect", "nearest"), invalid_mask=mask)
+    mask[10, 10] = True
+    mask[20:23, 5:8] = True
+
+    result = gaussian_filter(data, (2.0, 3.0), mode=("reflect", "constant"), cval=0.4, invalid_mask=mask)
+
+    # Manual separable reference: numerator conv(data * valid), weights conv(valid), divided once;
+    # axis 0 is 'reflect', axis 1 is 'constant' (outside = cval in the numerator, 1 in the weights).
+    numerator = convolve(data * ~mask, _gk(2.0), axes=(0,), mode="reflect")
+    numerator = convolve(numerator, _gk(3.0), axes=(1,), mode="constant", cval=0.4)
+    weights = convolve((~mask).astype(np.float64), _gk(2.0), axes=(0,), mode="reflect")
+    weights = convolve(weights, _gk(3.0), axes=(1,), mode="constant", cval=1.0)
+    expected = numerator / weights
+    expected[weights <= 1000 * np.finfo(np.float64).eps] = np.nan
+
+    np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL, equal_nan=True)
 
 
 def test_all_false_mask_equivalent_to_no_mask():
