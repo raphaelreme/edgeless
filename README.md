@@ -21,7 +21,7 @@ all built on the same fast FFT engine.
 - **Every `scipy.ndimage` mode**, with ndimage's conventions: a "same"-size output and kernel centre at `kernel[m // 2]`. For these modes normalization simply divides by the kernel sum.
 - **Always returns float** (`float32` for `float32`-and-smaller input, else `float64`), and respects your `axes` order.
 - **Batched, chunked, multithreaded** — axes you don't convolve over are batch axes, split into memory-bounded blocks and spread across your CPU cores.
-- **Separable filtering** — `separable_convolve` applies a list of 1-D kernels, one per axis (reusing a single buffer), so an N-D separable filter costs N 1-D convolutions instead of one big N-D one. It's the engine behind `gaussian_filter`, and the building block for your own separable filters.
+- **Separable filtering** — `separable_convolve` applies a list of 1-D kernels, one per axis (reusing a single buffer), so an N-D separable filter costs N 1-D convolutions instead of one big N-D one. It's the engine behind `gaussian_filter` and `uniform_filter` (a box / moving-average filter), and the building block for your own separable filters.
 
 ### What "normalize" means
 
@@ -31,7 +31,7 @@ all built on the same fast FFT engine.
 
 ```python
 import numpy as np
-from edgeless import convolve, gaussian_filter, separable_convolve
+from edgeless import convolve, gaussian_filter, separable_convolve, uniform_filter
 
 image = 1.0 + np.random.default_rng(0).random((256, 256))
 
@@ -47,6 +47,9 @@ box_blurred = separable_convolve(image, [box, box], normalize=True)
 # Separable Gaussian filter (like scipy.ndimage.gaussian_filter), border-aware by default.
 smoothed = gaussian_filter(image, sigma=5.0)  # order 0 -> mode="ignore", normalized
 grad_y = gaussian_filter(image, sigma=2.0, order=(1, 0))  # derivative -> mode="reflect", plain conv
+
+# Separable uniform / box filter (like scipy.ndimage.uniform_filter), border-aware by default.
+averaged = uniform_filter(image, size=5)  # mode="ignore", normalized moving average
 ```
 
 ## Why it's fast (and light)

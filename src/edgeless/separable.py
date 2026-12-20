@@ -1,8 +1,8 @@
 """Separable N-D filtering, built on :func:`edgeless.convolve.convolve`.
 
 Provides the public :func:`separable_convolve` (a sequence of 1-D convolutions, one per axis) and
-:func:`gaussian_filter` (a Gaussian specialization of it). See their own docstrings for a more
-complete documentation.
+two specializations of it, :func:`gaussian_filter` (a Gaussian filter) and :func:`uniform_filter` (a
+box / moving-average filter). See their own docstrings for a more complete documentation.
 
 A separable N-D filter is a sequence of 1-D convolutions, one per filtered axis, each running
 through :func:`edgeless.convolve.convolve` -- so it inherits edgeless's boundary handling and its
@@ -26,9 +26,10 @@ reads the input and writes it; every later pass convolves that buffer in place (
 supports an aliased ``output``), so it never allocates a full-size array per axis. A normalized mask
 adds one more full-size buffer, the weights ``conv(valid, G)``, convolved in step with the data.
 
-:func:`gaussian_filter` is a thin specialization: it builds each 1-D Gaussian kernel (via the
-vendored :func:`_gaussian_kernel1d`, copied from ``scipy.ndimage._filters``) and picks the per-axis
-``mode``/``normalize`` defaults, then delegates to :func:`separable_convolve`.
+:func:`gaussian_filter` and :func:`uniform_filter` are thin specializations: each builds its per-axis
+1-D kernels (via :func:`_gaussian_kernel1d`, vendored from ``scipy.ndimage._filters``, or
+:func:`_uniform_kernel1d`, the box kernel) and picks the per-axis ``mode``/``normalize`` defaults,
+then delegates to :func:`separable_convolve`.
 """
 
 from __future__ import annotations
@@ -77,6 +78,23 @@ def _gaussian_kernel1d(sigma: float, order: int, radius: int) -> np.ndarray:
         q = q_deriv.dot(q)
     q = (x[:, None] ** exponent_range).dot(q)
     return q * phi_x
+
+
+def _uniform_kernel1d(size: int) -> np.ndarray:
+    """1-D box kernel ``ones(size) / size``, centred to match ``scipy.ndimage.uniform_filter``.
+
+    scipy's uniform filter centres the box with ``correlate1d`` at ``origin=0``; edgeless's convolve
+    is a *true* convolution centred at ``kernel[m // 2]``. The two agree for odd sizes (the box is
+    symmetric and lands on its centre), but differ by one sample for even sizes -- so an even box
+    gets a leading zero (``[0, 1/size, ..., 1/size]``) to shift its ``m // 2`` centre into scipy's
+    position. The padded kernel still sums to 1 and is non-negative, so normalization is well-behaved.
+    """
+    if size < 1:
+        raise ValueError("`size` must be a positive integer")
+    kernel = np.full(size, 1.0 / size)
+    if size % 2 == 0:
+        kernel = np.concatenate([[0.0], kernel])  # recentre: an even box is one sample off a true conv
+    return kernel
 
 
 def _resolve_axes(axes: tuple[int, ...] | None, ndim: int, count: int) -> tuple[int, ...]:
@@ -479,8 +497,7 @@ def gaussian_filter(  # noqa: PLR0913
     cvals = _normalize_sequence(cval, len(axes), "cval")
     invalid_mask = _validate_invalid_mask(invalid_mask, data.shape)
 
-    # Skip (near) identity axes, as in scipy.ndimage. `keep` is computed once, so these filters are
-    # order-independent (nothing they read is mutated here).
+    # Skip (near) identity axes, as in scipy.ndimage.
     keep = [sigma > _SIGMA_EPS for sigma in sigmas]
     axes = tuple(axis for axis, k in zip(axes, keep, strict=True) if k)
     modes = [mode for mode, k in zip(modes, keep, strict=True) if k]
@@ -520,6 +537,148 @@ def gaussian_filter(  # noqa: PLR0913
         kernels,
         axes=axes,
         mode=rmodes,
+        cval=cvals,
+        normalize=normalize,
+        invalid_mask=invalid_mask,
+        output=output,
+        workers=workers,
+        chunk_bytes=chunk_bytes,
+        weight_rtol=weight_rtol,
+    )
+
+
+def uniform_filter(  # noqa: PLR0913
+    data: np.ndarray,
+    size: int | Sequence[int] = 3,
+    *,
+    axes: tuple[int, ...] | None = None,
+    mode: PaddingMode | Sequence[PaddingMode] = "ignore",
+    cval: float | Sequence[float] = 0.0,
+    invalid_mask: np.ndarray | None = None,
+    output: np.ndarray | None = None,
+    workers: int | None = None,
+    chunk_bytes: int = 16 * 2**20,
+    weight_rtol: float | None = None,
+) -> np.ndarray:
+    """Separable N-D uniform (box / moving-average) filter: a specialization of :func:`separable_convolve`.
+
+    Computes the same result as ``scipy.ndimage.uniform_filter`` (a ``size``-wide box average per
+    axis) for its boundary modes, but through edgeless's :func:`convolve` -- so it inherits the
+    parallel block-FFT engine, border normalization and invalid-sample support. It builds each 1-D
+    box kernel, resolves the ``normalize`` default per axis, then delegates to
+    :func:`separable_convolve`.
+
+    Separable: the N-D box filter is applied as N 1-D convolutions (one per filtered axis) instead
+    of a single N-D convolution. An ``invalid_mask`` keeps the separable cost: the numerator
+    ``conv(data * valid, B)`` and the weights ``conv(valid, B)`` are each one 1-D pass per axis,
+    divided once at the end (two passes per axis instead of one, see module docstring).
+
+    Kernel centring: the 1-D kernel is ``ones(size) / size``. edgeless convolves (a *true*
+    convolution centred at ``kernel[m // 2]``) whereas ``scipy.ndimage.uniform_filter`` correlates
+    at ``origin=0``; the two agree for odd ``size`` but differ by one sample for even ``size``, so an
+    even box is prepended with a zero to reproduce scipy's centring (see :func:`_uniform_kernel1d`).
+
+    Default (``mode='ignore'``): normalized -- the border is re-weighted by the kernel weight falling
+    inside the array (a box average over the in-bounds samples only) instead of being pulled towards
+    0. Pass ``mode='reflect'`` (or any other ndimage mode) for a plain convolution matching
+    ``scipy.ndimage.uniform_filter``.
+
+    ``size``, ``mode`` and ``cval`` may be given per axis (a sequence matching ``axes``) or as a
+    single value shared by all axes. Axes with ``size == 1`` are skipped (identity).
+
+    Args:
+        data (np.ndarray): Input d-dimensional array with any real dtype.
+            Shape: (n1, ..., nd), dtype: floating | integer.
+        size (int | Sequence[int]): Length of the box along each filtered axis, a single value for
+            every axis or a sequence matching ``axes``. Each must be a positive integer; ``size == 1``
+            is the identity (that axis is not filtered).
+            Default: 3.
+        axes (tuple[int, ...] | None): Axes to filter.
+            Default: None (all axes).
+        mode (PaddingMode | Sequence[PaddingMode]): Boundary handling per axis (see
+            :func:`edgeless.convolve.convolve`), a single value or a sequence matching ``axes``. The
+            default ``'ignore'`` re-weights the border; pass a plain ndimage mode (e.g. ``'reflect'``)
+            to match ``scipy.ndimage.uniform_filter``.
+            Default: ``'ignore'``.
+        cval (float | Sequence[float]): Value outside the array in ``'constant'`` mode. Must be finite.
+            Default: 0.0.
+        invalid_mask (np.ndarray | None): Boolean array, True marks invalid samples to ignore
+            (holes, NaNs, saturated pixels). A mask re-weights the output by the valid kernel weight
+            so holes are filled rather than darkened; it therefore forces ``normalize=True`` on every
+            axis. It is handled by two separable passes (numerator and weights) divided once at the
+            end, so any number of filtered axes and per-axis modes are supported (see module docstring).
+            Shape: broadcastable to ``data.shape``, dtype: bool.
+            Default: None.
+        output (np.ndarray | None): Destination to write into, instead of allocating. Must have
+            shape ``data.shape`` and the returned dtype (``float32`` for float32 and smaller data,
+            ``float64`` otherwise).
+            Default: None.
+        workers (int | None): Maximum number of threads, forwarded to :func:`edgeless.convolve.convolve`.
+            Default: None (all cores).
+        chunk_bytes (int): Memory budget of the FFT buffers, forwarded to :func:`edgeless.convolve.convolve`.
+            Default: 16 MiB.
+        weight_rtol (float | None): For a normalized axis, relative weight below which an output
+            is set to NaN, forwarded to :func:`edgeless.convolve.convolve`.
+            Default: ``1000 * eps``.
+
+    Returns:
+        np.ndarray: Filtered array of shape ``data.shape``, float32 for float32 (and smaller) data,
+            float64 otherwise.
+
+    Raises:
+        ValueError: If an axis is out of range or repeated, a ``size``/``mode``/``cval`` sequence
+            does not match ``axes``, a ``size`` is not a positive integer, ``output`` does not have
+            ``data.shape`` and the returned dtype, or a ``cval`` is not finite.
+
+    Examples:
+        Border-aware box blur (the borders are re-weighted, not darkened):
+
+        >>> rng = np.random.default_rng(0)
+        >>> image = 1.0 + rng.random((64, 64))
+        >>> blurred = uniform_filter(image, size=5)
+        >>> blurred.shape, bool(blurred.min() > 1.0)
+        ((64, 64), True)
+
+        Match ``scipy.ndimage.uniform_filter`` with its boundary handling (a non-``'ignore'`` mode
+        with no mask is a plain convolution, so it equals ndimage):
+
+        >>> import scipy.ndimage as ndi
+        >>> out = uniform_filter(image, size=4, mode="reflect")
+        >>> bool(np.allclose(out, ndi.uniform_filter(image, size=4, mode="reflect")))
+        True
+    """
+    data = np.asarray(data)
+
+    count = data.ndim if axes is None else len(axes)
+    axes = _resolve_axes(axes, data.ndim, count)
+    sizes = _normalize_sequence(size, len(axes), "size")
+    modes: list[PaddingMode] = _normalize_sequence(mode, len(axes), "mode")
+    cvals = _normalize_sequence(cval, len(axes), "cval")
+    invalid_mask = _validate_invalid_mask(invalid_mask, data.shape)
+
+    if any(not isinstance(s, (int, np.integer)) or s < 1 for s in sizes):
+        raise ValueError("each `size` must be a positive integer")
+
+    # Skip identity axes (size 1), as in scipy.ndimage.
+    keep = [size > 1 for size in sizes]
+    axes = tuple(axis for axis, k in zip(axes, keep, strict=True) if k)
+    modes = [mode for mode, k in zip(modes, keep, strict=True) if k]
+    cvals = [cval for cval, k in zip(cvals, keep, strict=True) if k]
+    sizes = [size for size, k in zip(sizes, keep, strict=True) if k]
+
+    kernels = [_uniform_kernel1d(size) for size in sizes]
+
+    # Normalize only where the kernel weights vary ('ignore' borders re-weight the output); a plain
+    # mode needs no re-weighting since the box already sums to 1. A mask normalizes everywhere.
+    normalize: bool | list[bool] = True
+    if invalid_mask is None:
+        normalize = [mode == "ignore" for mode in modes]
+
+    return separable_convolve(
+        data,
+        kernels,
+        axes=axes,
+        mode=modes,
         cval=cvals,
         normalize=normalize,
         invalid_mask=invalid_mask,
