@@ -18,13 +18,13 @@ import numpy as np
 import scipy.ndimage as ndi
 import scipy.signal as sig
 
-from benchmark.dataset import conv_axes
+from benchmark.convolution_dataset import conv_axes
 from edgeless.convolve import convolve
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from benchmark.dataset import Scenario
+    from benchmark.convolution_dataset import Scenario
 
 
 @dataclass(frozen=True)

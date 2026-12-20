@@ -3,16 +3,17 @@
 For each scenario the input is fixed and the kernel size is swept; every method is timed (warm-up +
 repeats, averaged over ``--samples`` random problems) until its mean time exceeds ``--max-time``,
 after which that method stops climbing while the cheaper ones continue. Flat JSON records are
-written for :mod:`benchmark.plot_convolution`.
+written for :mod:`benchmark.convolution_plot`.
 
 Run:
-    uv run python -m benchmark.benchmark_convolution
-    uv run python -m benchmark.benchmark_convolution --scenarios 2d --kernel-sizes 3,9,33 --samples 1
+    uv run python -m benchmark.convolution_benchmark
+    uv run python -m benchmark.convolution_benchmark --scenarios 2d --kernel-sizes 3,9,33 --samples 1
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import subprocess
@@ -22,8 +23,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from benchmark import core
-from benchmark.dataset import SCENARIOS, Scenario, array_shape, make_problem
-from benchmark.methods import Method, build_methods
+from benchmark.convolution_dataset import SCENARIOS, Scenario, array_shape, make_problem
+from benchmark.convolution_methods import Method, build_methods
 
 
 @dataclass(frozen=True)
@@ -42,9 +43,9 @@ class Config:
 def measure_peak_bytes(
     scenario: Scenario, input_size: int, kernel_size: int, method_label: str, config: Config
 ) -> int | None:
-    """Peak memory (bytes) of one call, measured in a fresh subprocess (see benchmark.memory_worker)."""
+    """Peak memory (bytes) of one call, measured in a fresh subprocess (see benchmark.convolution_memory_worker)."""
     cmd = [
-        sys.executable, "-m", "benchmark.memory_worker",
+        sys.executable, "-m", "benchmark.convolution_memory_worker",
         "--scenario", scenario.name,
         "--input-size", str(input_size),
         "--kernel-size", str(kernel_size),
@@ -125,6 +126,21 @@ def run_scenario(
     return records
 
 
+def warmup(config: Config) -> None:
+    """Untimed one-off warm-up: run each backend once on a tiny problem before any measurement.
+
+    ``time_callable``'s per-call warm-up absorbs per-transform FFT planning, but it cannot cover the
+    *process* cold-start that inflates only the very first measured point -- CPU frequency (turbo)
+    ramp, thread-pool creation, scipy.fft init -- because that point's own warm-up *is* the cold
+    call. One small call per backend here pushes the process past that ramp first (failures ignored).
+    """
+    rng = np.random.default_rng(config.seed)
+    data, kernel = make_problem(SCENARIOS["2d"], 32, 5, config.dtype, rng)
+    for method in build_methods(SCENARIOS["2d"], config.workers):
+        with contextlib.suppress(Exception):  # a backend that cannot warm up is irrelevant here
+            method.fn(data, kernel)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scenarios", default="all", help=f"comma list of {core.SCENARIOS} or 'all'")
@@ -145,6 +161,8 @@ def main() -> None:
         args.samples, args.repeats, args.max_time, args.workers, np.dtype(args.dtype), args.seed, memory=args.memory
     )
     rng = np.random.default_rng(args.seed)
+
+    warmup(config)  # once per process, before any timing (see warmup docstring)
 
     records: list[dict] = []
     for name in names:

@@ -1,4 +1,4 @@
-"""Plot the results of :mod:`benchmark.benchmark_convolution`.
+"""Plot the results of :mod:`benchmark.convolution_benchmark`.
 
 Reads the JSON records and writes, per scenario under ``benchmark/images/``, a log-log
 runtime-vs-kernel-size figure (``<scenario>.svg``) overlaying the method curves (coloured by library,
@@ -6,8 +6,8 @@ dashed by variant). When memory was recorded (``--memory``), a matching ``<scena
 also written.
 
 Run:
-    uv run python -m benchmark.plot_convolution
-    uv run python -m benchmark.plot_convolution --scenarios 2d
+    uv run python -m benchmark.convolution_plot
+    uv run python -m benchmark.convolution_plot --scenarios 2d
 """
 
 from __future__ import annotations

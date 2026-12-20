@@ -146,11 +146,11 @@ Each row is one scenario: runtime (left) and peak memory (right) vs kernel size,
 ## Reproduce
 
 ```bash
-uv run python -m benchmark.benchmark_convolution --memory   # writes results/convolution.json (with peak memory recordings)
-uv run python -m benchmark.plot_convolution                 # writes images/<scenario>[_memory].svg
+uv run python -m benchmark.convolution_benchmark --memory   # writes results/convolution.json (with peak memory recordings)
+uv run python -m benchmark.convolution_plot                 # writes images/<scenario>[_memory].svg
 
 # single-threaded reference used by the "threading (workers>1)" take-home
-uv run python -m benchmark.benchmark_convolution --memory --workers 1 --out results/convolution_single_worker.json
+uv run python -m benchmark.convolution_benchmark --memory --workers 1 --out results/convolution_single_worker.json
 ```
 
 Useful flags: `--scenarios 2d,3d`, `--kernel-sizes 3,9,33`, `--input-size`, `--samples`,
@@ -179,3 +179,116 @@ with its explicit padded copy) to sit well above `ndimage`.
 - Kernels are non-negative (normalized convolution assumes this); values are otherwise irrelevant to
   runtime. Correctness is covered by `tests/`, not here — this suite only times and memory.
 - Default dtype is `float32`.
+
+---
+
+# Filter benchmark
+
+Runtime/memory comparison of `edgeless`'s concrete filters (`gaussian_filter`, `uniform_filter`)
+against their `scipy.ndimage` counterparts. Where the convolution suite sweeps the *kernel*, this one
+sweeps the **filter's own knob** — `sigma` for the Gaussian, box `size` for the uniform — and overlays
+the three dimensions (1-D / 2-D / 3-D) on a single figure per filter.
+
+## Methods (six curves per figure)
+
+Each filter is compared on the **identical** computation: a plain `mode='reflect'` pass, no
+normalization. Under `mode='reflect'` edgeless's filters resolve `normalize=False` — a plain
+separable convolution/correlation equal to `scipy.ndimage` (pinned by `tests/`, and re-checked at run
+time with an `allclose` on the warm-up result) — so the gap is purely the implementation: edgeless's
+parallel block-FFT engine vs ndimage's direct separable correlation (`gaussian`) / O(1)-per-sample
+running-sum box (`uniform`).
+
+| | edgeless | scipy.ndimage |
+|---|---|---|
+| `gaussian_filter` | `edgeless.gaussian_filter(…, mode="reflect")` | `ndi.gaussian_filter(…, mode="reflect")` |
+| `uniform_filter` | `edgeless.uniform_filter(…, mode="reflect")` | `ndi.uniform_filter(…, mode="reflect")` |
+
+**Colour encodes the library** (blue ndimage, red edgeless — as in the convolution plots), **line
+style and marker the dimension** (solid ○ 1-D, dashed □ 2-D, dotted △ 3-D) — so the two curves of a
+given library share a colour and the edgeless-vs-ndimage gap reads as the red-below-blue spread at
+each dimension. The x-axis is the filter's natural per-axis knob; the derived 1-D kernel length is
+recorded per point. Every dimension sweeps the **full** range — a kernel larger than the axis is fine
+(reflect folds the signal and the two libraries still agree exactly), so the higher dimensions are
+not truncated; only the per-library runtime early-stop (`--max-time`) trims a slow tail.
+
+## Scenarios (equal total size, realistic shapes)
+
+Each dimension's input holds the **same total number of elements** (`2**24`, 64 MiB float32), split
+into a *realistic* `(batch, extent)` for that dimension rather than a shared batch and a derived
+extent. `1024·16384 == 16·1024² == 1·256³ == 2**24`, so the total data — and the memory floor — match.
+
+| dimension | input (fixed) | filtered axes | realistic as | sweep |
+|-----------|---------------|---------------|--------------|-------|
+| `1d` | `(1024, 16384)` | last 1 | many ~10⁴-long signals | σ 0.5…64 / size 3…513 |
+| `2d` | `(16, 1024, 1024)` | last 2 | a stack of images | σ 0.5…64 / size 3…513 |
+| `3d` | `(1, 256, 256, 256)` | last 3 | a single volume | σ 0.5…64 / size 3…513 |
+
+Runtime scales with `sum(log2 extent)` over the filtered axes
+(`14 / 20 / 24` for 1-D/2-D/3-D), the genuine cost of a separable filter doing `ndim` passes — but on
+log-log the three still sit in one frame. Because the filters are **separable** (one 1-D `convolve`
+per axis), every pass chunks over *all* the other axes: even the `batch=1` 3-D volume presents
+~256·256 slices per pass, so edgeless's peak memory stays bounded by `chunk_bytes` in every
+dimension, with no single-volume blow-up.
+
+(Only the 3-D kernels exceed its 256-wide extent, at σ≥32 / size≥257 — reflect handles it and
+edgeless still matches `scipy.ndimage` exactly there.)
+
+## Results
+
+From one `float32` run on all cores (`--max-time 2s`). Absolute times are machine-specific; the curve
+*shapes* and the *ratios* are the point.
+
+### Gaussian
+
+- **edgeless is flat in `sigma` while the kernel fits the extent; ndimage climbs steeply throughout.**
+  ndimage does a direct separable correlation (cost grows with the kernel, `≈ 8σ` per axis), while
+  edgeless's FFT cost is independent of `sigma` — until the kernel outgrows the axis, where reflect
+  padding enlarges the transform so edgeless's curve climbs too. edgeless stays flat at **~35 ms**
+  (1-D) / **~80 ms** (2-D) / **~105 ms** (3-D) over most of the sweep, rising only at the top where
+  the padded transform grows (2-D to 202 ms at σ=64; 3-D to 251 ms).
+- **edgeless wins at *every* `sigma` in all three dims** — even the smallest (σ=0.5: **1.7×** in 1-D,
+  **2.3×** in 2-D, **3.0×** in 3-D) thanks to parallelization — and the lead explodes with `sigma` thanks to the FFT: at the largest point each
+  dim reaches, **~71×** in 1-D (σ=64: 58 ms vs 4.1 s), **~37×** in 2-D (σ=32: 98 ms vs 3.7 s), **~14×**
+  in 3-D (σ=16: 179 ms vs 2.5 s). ndimage early-stops past those (σ≥32 in 2-D, σ≥16 in 3-D).
+
+### Uniform
+
+- **The box is cheaper per element on ndimage (a running sum, no FFT), but edgeless parallelises — and wins in every dimension here.**
+  Both are roughly flat for moderate sizes, then rise at
+  the top of the sweep where the 2-D/3-D kernels force a larger padded transform (edgeless) or an
+  `O(size)` per-line window init (ndimage).
+- **1-D: edgeless ~38–41 ms vs ndimage ~66–69 ms (~1.8×)** — the short 16384 axis over 1024 slices is
+  exactly where edgeless's chunked, multithreaded FFT beats a single-threaded running sum.
+- **2-D: edgeless wins ~1.8–3.4×** (size 3: 66 ms vs 227 ms; size 513: 139 ms vs 256 ms).
+- **3-D: edgeless wins ~1.5–2.9×** throughout (size 3: 91 ms vs 261 ms; size 513: 248 ms vs 376 ms) —
+  no crossover at this 256³ single-volume shape.
+
+### Memory
+
+- **ndimage is the leaner of the two and flat** (~67–68 MB ≈ the 64 MiB input) in every case, for
+  both filters.
+- **edgeless is flat in the knob and — the point of the equal-total sizing — comparable across all
+  three dims** (~86–98 MB, ~1.4× the input). Chunking keeps the peak bounded even where runtime
+  climbs and even for the `batch=1` 3-D volume: because the filter is separable, each 1-D pass chunks
+  over the other spatial axes (~256·256 slices), so there is no single-volume blow-up.
+- A large 1-D input (> 10**6 elements) may increase a lot the memory used by edgeless (not shown here). Because of this,
+  ndimage may outperform edgeless on very long signal and very small kernels (or with its running sum algorithm).
+
+### Figures
+
+| | Runtime | Peak memory |
+|---|---|---|
+| Gaussian | ![gaussian runtime](images/filter_gaussian.svg) | ![gaussian memory](images/filter_gaussian_memory.svg) |
+| Uniform | ![uniform runtime](images/filter_uniform.svg) | ![uniform memory](images/filter_uniform_memory.svg) |
+
+## Reproduce
+
+```bash
+uv run python -m benchmark.filter_benchmark --memory   # writes results/filters.json (with peak memory)
+uv run python -m benchmark.filter_plot                 # writes images/filter_<name>[_memory].svg
+```
+
+Useful flags: `--filters gaussian,uniform`, `--dims 2d,3d`, `--params 2,8` (override the sweep),
+`--samples`, `--repeats`, `--max-time` (per-library early-stop), `--dtype {float32,float64}`,
+`--workers`, `--memory`. Memory is measured the same way as the convolution suite (one fresh
+subprocess per point sampling `/proc/self/statm`, Linux only; see [Memory](#memory) above).
