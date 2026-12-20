@@ -1,12 +1,16 @@
 """edgeless: a fast, FFT-based N-D convolution that handles the outside of your data properly.
 
-Four public functions, re-exported here:
+Six public functions, re-exported here:
 
 * :func:`edgeless.convolve.convolve` -- a "same"-size N-D convolution matching
   ``scipy.ndimage.convolve`` on its boundary modes, computed with FFTs (so the cost barely depends
   on the kernel size) in memory-bounded, multithreaded blocks over the axes that are not convolved.
+* :func:`edgeless.convolve.correlate` -- the cross-correlation counterpart (a convolution with a
+  reversed kernel), matching ``scipy.ndimage.correlate``.
 * :func:`edgeless.separable.separable_convolve` -- a separable N-D convolution (one 1-D ``convolve``
   per axis), the engine for any separable filter.
+* :func:`edgeless.separable.separable_correlate` -- the separable cross-correlation counterpart (one
+  1-D ``correlate`` per axis).
 * :func:`edgeless.separable.gaussian_filter` -- a separable Gaussian filter layered on top, roughly
   the ``scipy.ndimage.gaussian_filter`` interface.
 * :func:`edgeless.separable.uniform_filter` -- a separable uniform (box / moving-average) filter,
@@ -33,8 +37,15 @@ On top of ndimage, :func:`convolve` adds:
 
 import importlib.metadata
 
-from edgeless.convolve import convolve
-from edgeless.separable import gaussian_filter, separable_convolve, uniform_filter
+from edgeless.convolve import convolve, correlate
+from edgeless.separable import gaussian_filter, separable_convolve, separable_correlate, uniform_filter
 
-__all__ = ["convolve", "gaussian_filter", "separable_convolve", "uniform_filter"]
+__all__ = [
+    "convolve",
+    "correlate",
+    "gaussian_filter",
+    "separable_convolve",
+    "separable_correlate",
+    "uniform_filter",
+]
 __version__ = importlib.metadata.version("edgeless")

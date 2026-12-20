@@ -17,11 +17,18 @@ if TYPE_CHECKING:
     from edgeless._modes import PaddingMode
 
 
-def _kernel_spectrum(kernel: np.ndarray, padded_shape: tuple[int, ...], dtype: np.dtype, workers: int) -> np.ndarray:
-    """`rfftn` of the kernel placed with its centre (m // 2) at index 0.
+def _kernel_spectrum(
+    kernel: np.ndarray,
+    padded_shape: tuple[int, ...],
+    dtype: np.dtype,
+    workers: int,
+    origins: tuple[int, ...],
+) -> np.ndarray:
+    """`rfftn` of the kernel placed with its centre (m // 2 + origin) at index 0.
 
-    Element j goes to index (j - m//2) mod L. When the kernel is longer than L
-    ('wrap' on a short axis) elements landing on the same index are summed (exactly a periodic convolution).
+    Element j goes to index (j - centre) mod L, centre = m // 2 + origin (origin == 0 is ndimage's
+    default m // 2). When the kernel is longer than L ('wrap' on a short axis) elements landing on
+    the same index are summed (exactly a periodic convolution).
 
     The 1/prod(padded_shape) of the inverse FFT is folded in here, so the
     backward transforms can run unnormalized. The FFT runs in the computation
@@ -31,7 +38,9 @@ def _kernel_spectrum(kernel: np.ndarray, padded_shape: tuple[int, ...], dtype: n
     """
     placed = np.zeros(padded_shape, dtype)
 
-    positions = [(np.arange(m) - m // 2) % L for m, L in zip(kernel.shape, padded_shape, strict=True)]
+    positions = [
+        (np.arange(m) - (m // 2 + origin)) % L for m, L, origin in zip(kernel.shape, padded_shape, origins, strict=True)
+    ]
     np.add.at(placed, np.ix_(*positions), (kernel / np.prod(padded_shape)).astype(dtype))
 
     return sfft.rfftn(placed, workers=workers, overwrite_x=True)
@@ -49,13 +58,14 @@ class _BorderCorrections:
     outside_weights: np.ndarray | None = None  # added to the mask weights (normalize, mask)
 
 
-def _border_corrections(
+def _border_corrections(  # noqa: PLR0913
     conv_shape: tuple[int, ...],
     kernel: np.ndarray,
     mode: PaddingMode,
     cval: float,
     weight_threshold: float,
     dtype: np.dtype,
+    origins: tuple[int, ...],
     *,
     normalize: bool,
     has_mask: bool,
@@ -82,7 +92,7 @@ def _border_corrections(
 
     @cache
     def inside() -> np.ndarray:  # computed at most once, only if a term needs it
-        return _overlap_sum(conv_shape, kernel)
+        return _overlap_sum(conv_shape, kernel, origins)
 
     corrections = _BorderCorrections()
 
@@ -111,19 +121,18 @@ def _border_corrections(
     return corrections
 
 
-def _overlap_sum(conv_shape: tuple[int, ...], kernel: np.ndarray) -> np.ndarray:
+def _overlap_sum(conv_shape: tuple[int, ...], kernel: np.ndarray, origins: tuple[int, ...]) -> np.ndarray:
     """Sum of the kernel weights overlapping the array at each output.
 
-    Along one axis, for output i, element j reads input[i + m//2 - j], so the
-    elements inside the array form the range [lo, hi) with
-    lo = max(0, i + m//2 - n + 1) and hi = min(m, i + m//2 + 1), whatever the
-    other axes. Summing that range for every i is a difference of cumulative
-    sums. Doing it one axis at a time turns ``kernel.shape`` into ``conv_shape``
-    axis by axis; only the last step works on the full output shape.
+    Along one axis, for output i, element j reads input[i + centre - j] (centre = m//2 + origin), so
+    the elements inside the array form the range [lo, hi) with lo = max(0, i + centre - n + 1) and
+    hi = min(m, i + centre + 1), whatever the other axes. Summing that range for every i is a
+    difference of cumulative sums. Doing it one axis at a time turns ``kernel.shape`` into
+    ``conv_shape`` axis by axis; only the last step works on the full output shape.
     """
     partial = kernel
-    for axis, (n, m) in enumerate(zip(conv_shape, kernel.shape, strict=True)):
-        shifted = np.arange(n) + m // 2
+    for axis, (n, m, origin) in enumerate(zip(conv_shape, kernel.shape, origins, strict=True)):
+        shifted = np.arange(n) + (m // 2 + origin)
         lo, hi = np.maximum(0, shifted - n + 1), np.minimum(m, shifted + 1)
 
         pad = [(0, 0)] * kernel.ndim

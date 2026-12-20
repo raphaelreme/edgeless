@@ -1,10 +1,10 @@
 """Tests for ``edgeless.separable.uniform_filter``.
 
-A non-``'ignore'`` mode with no mask is a plain convolution, so it must match
+A non-``'ignore'`` mode with no mask is a plain correlation, so it must match
 ``scipy.ndimage.uniform_filter`` (same box kernel, same boundary modes) across sizes (odd *and*
 even, whose centring differs by a sample), modes, axes, per-axis parameters and dtypes. The default
 ``mode='ignore'`` path is pinned against the manual ndimage zero-pad normalization
-(``conv(data) / conv(ones)``), which it equals by construction with no invalid samples. The
+(``corr(data) / corr(ones)``), which it equals by construction with no invalid samples. The
 mask-forces-normalize behavior and the ``output`` destination argument are covered here too.
 """
 
@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import scipy.ndimage as ndi
 
-from edgeless import convolve, uniform_filter
+from edgeless import correlate, uniform_filter
 from edgeless.separable import _uniform_kernel1d
 
 # Same tolerances as test_match_ndi / test_gaussian.
@@ -24,7 +24,7 @@ F64_RTOL, F64_ATOL = 1e-6, 1e-9
 F32_RTOL, F32_ATOL = 1e-3, 1e-4
 
 ALL_MODES = ["reflect", "constant", "nearest", "mirror", "wrap"]
-# Odd and even sizes: even boxes are recentred (leading zero), so both parities must be checked.
+# Odd and even sizes: even boxes are recentred (an origin shift), so both parities must be checked.
 SIZES = [1, 2, 3, 4, 5, 6]
 
 
@@ -34,7 +34,7 @@ def _scipy_axes(axes, ndim):
 
 
 def assert_matches_ndimage(data, size, *, mode="reflect", cval=0.0, axes=None, rtol=F64_RTOL, atol=F64_ATOL):
-    """A non-'ignore' mode with no mask is a plain convolution, so it equals ``ndi.uniform_filter``."""
+    """A non-'ignore' mode with no mask is a plain correlation, so it equals ``ndi.uniform_filter``."""
     result = uniform_filter(data, size, mode=mode, cval=cval, axes=axes)
     expected = ndi.uniform_filter(data, size=size, mode=mode, cval=cval, axes=_scipy_axes(axes, data.ndim))
     np.testing.assert_allclose(result, expected, rtol=rtol, atol=atol)
@@ -133,7 +133,7 @@ def test_ignore_normalize_matches_ndimage_manual(shape):
     weights = ndi.uniform_filter(np.ones_like(data), size, mode="constant", cval=0.0, axes=tuple(range(data.ndim)))
     expected = numerator / weights
 
-    result = uniform_filter(data, size)  # default mode=None -> 'ignore', normalized
+    result = uniform_filter(data, size)  # default mode 'ignore', normalized
     np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL)
 
 
@@ -214,11 +214,18 @@ def test_non_positive_integer_size_raises(size):
         uniform_filter(data, size)
 
 
+@pytest.mark.parametrize("size", [0, -1])
+def test_uniform_kernel1d_rejects_non_positive_size(size):
+    """``_uniform_kernel1d`` guards ``size < 1`` directly (uniform_filter's own check shields it)."""
+    with pytest.raises(ValueError, match="positive integer"):
+        _uniform_kernel1d(size)
+
+
 # -- invalid_mask: separable numerator/weights, divided once (any axis count, per-axis modes) ---
 
 
 def _uk(size):
-    """The same 1-D box kernel uniform_filter builds, for the convolve reference."""
+    """The same 1-D box kernel uniform_filter builds, for the correlate reference."""
     return _uniform_kernel1d(size)
 
 
@@ -231,7 +238,7 @@ def test_mask_multi_axis_matches_exact_nd():
     mask[5:8, 30:33] = True
 
     kernel = np.outer(_uk(4), _uk(5))
-    expected = convolve(data, kernel, axes=(0, 1), mode="ignore", normalize=True, invalid_mask=mask)
+    expected = correlate(data, kernel, axes=(0, 1), mode="ignore", normalize=True, invalid_mask=mask)
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # no fallback: the separable masked path must not warn
         result = uniform_filter(data, (4, 5), invalid_mask=mask)
@@ -252,7 +259,7 @@ def test_mask_multi_axis_non_ignore_mode_matches_exact_nd(mode, cval):
     mask[5:8, 30:33] = True
 
     kernel = np.outer(_uk(4), _uk(5))
-    expected = convolve(data, kernel, axes=(0, 1), mode=mode, cval=cval, normalize=True, invalid_mask=mask)
+    expected = correlate(data, kernel, axes=(0, 1), mode=mode, cval=cval, normalize=True, invalid_mask=mask)
     result = uniform_filter(data, (4, 5), mode=mode, cval=cval, invalid_mask=mask)
     np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL, equal_nan=True)
 
@@ -264,7 +271,7 @@ def test_mask_single_axis_is_exact_and_silent():
     mask = np.zeros(data.shape, bool)
     mask[:, 30:33] = True
 
-    expected = convolve(data, _uk(5), axes=(1,), mode="ignore", normalize=True, invalid_mask=mask)
+    expected = correlate(data, _uk(5), axes=(1,), mode="ignore", normalize=True, invalid_mask=mask)
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # any warning fails the test
         result = uniform_filter(data, 5, axes=(1,), invalid_mask=mask)
@@ -279,7 +286,7 @@ def test_mask_forces_normalize_in_non_ignore_mode():
     mask[:, 30:33] = True
 
     # mode='reflect' + mask -> normalized (conv(data, k) / conv(valid, k)), not plain.
-    expected = convolve(data, _uk(5), axes=(1,), mode="reflect", normalize=True, invalid_mask=mask)
+    expected = correlate(data, _uk(5), axes=(1,), mode="reflect", normalize=True, invalid_mask=mask)
     result = uniform_filter(data, 5, axes=(1,), mode="reflect", invalid_mask=mask)
     np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL, equal_nan=True)
 

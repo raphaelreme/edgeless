@@ -31,7 +31,7 @@ all built on the same fast FFT engine.
 
 ```python
 import numpy as np
-from edgeless import convolve, gaussian_filter, separable_convolve, uniform_filter
+from edgeless import convolve, correlate, gaussian_filter, separable_convolve, uniform_filter
 
 image = 1.0 + np.random.default_rng(0).random((256, 256))
 
@@ -39,6 +39,11 @@ image = 1.0 + np.random.default_rng(0).random((256, 256))
 yy, xx = np.ogrid[-7:8, -7:8]
 disk = (yy**2 + xx**2 <= 7.0**2).astype(float)  # a uniform disk kernel
 blurred = convolve(image, disk, normalize=True)
+
+# Cross-correlation (convolution with a reversed kernel), like scipy.ndimage.correlate.
+# `origin` shifts the kernel centre, also available on convolve / separable_* (default 0).
+feature = np.random.default_rng(1).standard_normal((5, 5))
+response = correlate(image, feature, mode="reflect", origin=(1, -1))
 
 # Separable filter: one 1-D kernel per axis (here a box blur), border-aware by default.
 box = np.ones(11) / 11

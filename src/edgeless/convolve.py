@@ -53,10 +53,13 @@ from edgeless._validation import (
     _validate_invalid_mask,
     _validate_kernel_and_axes,
     _validate_mode,
+    _validate_origin,
     _validate_output,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from edgeless._modes import PaddingMode
 
 
@@ -69,6 +72,7 @@ def convolve(  # noqa: PLR0913
     cval: float = 0.0,
     normalize: bool = False,
     invalid_mask: np.ndarray | None = None,
+    origin: int | Sequence[int] = 0,
     output: np.ndarray | None = None,
     workers: int | None = None,
     chunk_bytes: int = 16 * 2**20,
@@ -134,6 +138,11 @@ def convolve(  # noqa: PLR0913
             ``normalize=True`` and this costs a second convolution (of the validity map) for normalization.
             Shape: broadcastable to ``data.shape``, dtype: bool.
             Default: None.
+        origin (int | Sequence[int]): Shift of the kernel centre per convolved axis, like
+            ``scipy.ndimage.convolve``. The centre is ``kernel.shape[i] // 2 + origin[i]`` on axis
+            ``i``; a single value applies to every axis. Each must satisfy
+            ``-(m // 2) <= origin <= (m - 1) // 2`` for its kernel size ``m``.
+            Default: 0 (the ndimage centre ``m // 2``).
         output (np.ndarray | None): Destination array to write the result into, instead of allocating a
             new one. Must have shape ``data.shape`` and the dtype that would be returned (``float32``
             for float32 and smaller data, ``float64`` otherwise). May alias ``data`` to convolve in
@@ -162,12 +171,13 @@ def convolve(  # noqa: PLR0913
             (and smaller) data, float64 otherwise.
 
     Raises:
-        TypeError: If ``data`` or ``kernel`` is complex.
+        TypeError: If ``data`` or ``kernel`` is complex, or ``origin`` is not integer(s).
         ValueError: If ``kernel.ndim > data.ndim``, ``len(axes) != kernel.ndim``,
             the axes are not unique, ``invalid_mask`` does not broadcast to
             ``data.shape``, ``output`` does not have ``data.shape`` and the
             returned dtype, ``mode`` is not a valid ``PaddingMode``, ``cval`` is
-            not finite, or ``normalize=True`` with a kernel summing to ~0.
+            not finite, an ``origin`` is out of range (or its sequence does not match the kernel),
+            or ``normalize=True`` with a kernel summing to ~0.
 
     Examples:
         A uniform-disk blur whose borders are re-weighted instead of darkened:
@@ -200,7 +210,7 @@ def convolve(  # noqa: PLR0913
     """
     # Input validation, squeeze & normalize axes --------------------------------------------------
     data, kernel = np.asarray(data), np.asarray(kernel)
-    kernel, axes = _validate_kernel_and_axes(data, kernel, axes)
+    kernel, axes, origins = _validate_kernel_and_axes(data, kernel, axes, origin)
     mode = _validate_mode(mode)
     cval = _validate_cval(cval)
     invalid = _validate_invalid_mask(invalid_mask, data.shape)
@@ -245,8 +255,8 @@ def convolve(  # noqa: PLR0913
         batch_shape = (1,)
 
     # Kernel padding and spectrum & Border corrections --------------------------------------------
-    padded_shape = _padded_shape(conv_shape, kernel.shape, mode)
-    kernel_spectrum = _kernel_spectrum(kernel, padded_shape, dtype, workers)
+    padded_shape = _padded_shape(conv_shape, kernel.shape, mode, origins)
+    kernel_spectrum = _kernel_spectrum(kernel, padded_shape, dtype, workers, origins)
     corrections = _border_corrections(
         conv_shape,
         kernel,
@@ -254,6 +264,7 @@ def convolve(  # noqa: PLR0913
         cval,
         weight_threshold=weight_threshold,
         dtype=dtype,
+        origins=origins,
         normalize=normalize,
         has_mask=invalid is not None,
     )
@@ -276,6 +287,7 @@ def convolve(  # noqa: PLR0913
             mode=mode,
             dtype=dtype,
             workers=fft_workers,
+            origins=origins,
             with_scratch_mask=invalid is not None,
         )
         for _ in range(block_threads)
@@ -296,3 +308,100 @@ def convolve(  # noqa: PLR0913
             list(pool.map(run_thread, range(block_threads)))  # list(): re-raises errors from the threads
 
     return output
+
+
+def correlate(  # noqa: PLR0913
+    data: np.ndarray,
+    kernel: np.ndarray,
+    *,
+    axes: tuple[int, ...] | None = None,
+    mode: PaddingMode = "ignore",
+    cval: float = 0.0,
+    normalize: bool = False,
+    invalid_mask: np.ndarray | None = None,
+    origin: int | Sequence[int] = 0,
+    output: np.ndarray | None = None,
+    workers: int | None = None,
+    chunk_bytes: int = 16 * 2**20,
+    weight_rtol: float | None = None,
+) -> np.ndarray:
+    """'same'-size, FFT-based N-D cross-correlation of ``data`` with ``kernel``.
+
+    Correlation is :func:`convolve` with the kernel reversed along every axis and the centre placed
+    as ``scipy.ndimage.correlate`` does, so ``correlate(data, kernel, mode=m, origin=o)`` reproduces
+    ``scipy.ndimage.correlate(data, kernel, mode=m, origin=o)`` for its boundary modes. It is a thin
+    wrapper: it flips the kernel (``np.flip``) and maps the origin per axis, then delegates to
+    :func:`convolve` -- so it inherits the FFT engine, the border-aware default, normalization and
+    the invalid-sample mask. The flip is a one-time, kernel-sized operation (and a no-op for a
+    symmetric kernel); the convolution cost is identical.
+
+    All arguments mean exactly what they do in :func:`convolve` (see there). The only difference is
+    the kernel orientation: convolution reads ``kernel[::-1]``, correlation reads ``kernel`` as laid
+    out. For a symmetric kernel the two are identical.
+
+    Args:
+        data (np.ndarray): Input d-dimensional array with any real dtype.
+        kernel (np.ndarray): k-dimensional correlation kernel, k <= d.
+        axes (tuple[int, ...] | None): The k data axes to correlate, matching ``kernel`` in order.
+            Default: None (the last ``kernel.ndim`` axes).
+        mode (PaddingMode): Boundary handling (see :func:`convolve`).
+            Default: ``'ignore'``.
+        cval (float): Value outside the array in ``'constant'`` mode.
+            Default: 0.0.
+        normalize (bool): Divide each output by the kernel weight on valid samples (see :func:`convolve`).
+            Default: False.
+        invalid_mask (np.ndarray | None): Samples to ignore (see :func:`convolve`).
+            Default: None.
+        origin (int | Sequence[int]): Shift of the kernel centre per axis, like
+            ``scipy.ndimage.correlate``.
+            Default: 0.
+        output (np.ndarray | None): Destination array (see :func:`convolve`).
+            Default: None.
+        workers (int | None): Maximum number of threads (see :func:`convolve`).
+            Default: None (all cores).
+        chunk_bytes (int): Memory budget of the FFT buffers (see :func:`convolve`).
+            Default: 16 MiB.
+        weight_rtol (float | None): NaN threshold for normalization (see :func:`convolve`).
+            Default: None.
+
+    Returns:
+        np.ndarray: Correlated array of shape ``data.shape``, float32 for float32 (and smaller) data,
+            float64 otherwise.
+
+    Raises:
+        Same as :func:`convolve`.
+
+    Examples:
+        Matches ``scipy.ndimage.correlate`` for its boundary modes (here an asymmetric kernel, where
+        correlation and convolution differ):
+
+        >>> import numpy as np
+        >>> import scipy.ndimage as ndi
+        >>> rng = np.random.default_rng(0)
+        >>> image = rng.standard_normal((32, 33))
+        >>> kernel = rng.standard_normal((4, 5))
+        >>> out = correlate(image, kernel, mode="reflect")
+        >>> bool(np.allclose(out, ndi.correlate(image, kernel, mode="reflect")))
+        True
+    """
+    kernel = np.asarray(kernel)
+    origins = _validate_origin(origin, kernel.shape)
+
+    # Correlation = convolution with the kernel reversed on every axis. Reversing an even-length
+    # kernel shifts its centre by one sample, so the origin flips sign and gains -1 on even axes
+    # (the same relation scipy's convolve1d uses over correlate1d).
+    origins = tuple(-o - (1 if m % 2 == 0 else 0) for o, m in zip(origins, kernel.shape, strict=True))
+    return convolve(
+        data,
+        np.flip(kernel),
+        axes=axes,
+        mode=mode,
+        cval=cval,
+        normalize=normalize,
+        invalid_mask=invalid_mask,
+        origin=origins,
+        output=output,
+        workers=workers,
+        chunk_bytes=chunk_bytes,
+        weight_rtol=weight_rtol,
+    )

@@ -50,7 +50,7 @@ class _FFTPlan:
     extension: list[list[tuple[slice, slice]]]
 
     @classmethod
-    def create(
+    def create(  # noqa: PLR0913
         cls,
         block_shape: tuple[int, ...],
         conv_shape: tuple[int, ...],
@@ -60,6 +60,7 @@ class _FFTPlan:
         mode: PaddingMode,
         dtype: np.dtype,
         workers: int,
+        origins: tuple[int, ...],
         with_scratch_mask: bool = False,
     ) -> _FFTPlan:
         padded_input = np.zeros((*block_shape, *padded_shape), dtype)
@@ -69,7 +70,8 @@ class _FFTPlan:
         extension = []
         if mode in ("reflect", "mirror", "nearest"):
             extension = [
-                _extension_copies(n, L, m, mode) for n, L, m in zip(conv_shape, padded_shape, kernel_shape, strict=True)
+                _extension_copies(n, L, m, mode, origin)
+                for n, L, m, origin in zip(conv_shape, padded_shape, kernel_shape, origins, strict=True)
             ]
 
         return cls(padded_input, padded_shape, workers, window, scratch, extension)

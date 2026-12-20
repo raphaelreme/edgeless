@@ -301,20 +301,20 @@ def test_kernel_reach(m, reach):
 
 
 def test_padded_shape_wrap_is_n():
-    assert _padded_shape((10,), (3,), "wrap") == (10,)
+    assert _padded_shape((10,), (3,), "wrap", (0,)) == (10,)
 
 
 def test_padded_shape_reflect_holds_both_extensions():
     # reflect writes both extensions separately: L >= n + m - 1.
-    assert _padded_shape((10,), (5,), "reflect") == (sfft.next_fast_len(10 + 5 - 1, real=True),)
+    assert _padded_shape((10,), (5,), "reflect", (0,)) == (sfft.next_fast_len(10 + 5 - 1, real=True),)
 
 
 def test_padded_shape_ignore_shares_zero_tail():
     # ignore/constant: zeros before and after may share the tail, so L >= max(n+before, n+after, m).
     before, after = _kernel_reach(5)
     expected = sfft.next_fast_len(max(10 + before, 10 + after, 5), real=True)
-    assert _padded_shape((10,), (5,), "ignore") == (expected,)
-    assert _padded_shape((10,), (5,), "constant") == (expected,)
+    assert _padded_shape((10,), (5,), "ignore", (0,)) == (expected,)
+    assert _padded_shape((10,), (5,), "constant", (0,)) == (expected,)
 
 
 def test_spectrum_shape_halves_last_axis():
@@ -382,27 +382,29 @@ def test_length_one_convolved_axis_matches_scipy(mode):
 # -- Overlap / chunking helpers -------------------------------------------------------------
 
 
-def _brute_overlap(conv_shape, kernel):
+def _brute_overlap(conv_shape, kernel, origins):
     """Reference overlap: for each output, the sum of kernel weights landing inside the array."""
     out = np.zeros(conv_shape)
     for idx in np.ndindex(*conv_shape):
         total = 0.0
         for jdx in np.ndindex(*kernel.shape):
-            read = tuple(i + m // 2 - j for i, j, m in zip(idx, jdx, kernel.shape, strict=True))
+            read = tuple(i + m // 2 + o - j for i, j, m, o in zip(idx, jdx, kernel.shape, origins, strict=True))
             if all(0 <= r < n for r, n in zip(read, conv_shape, strict=True)):
                 total += kernel[jdx]
         out[idx] = total
     return out
 
 
-def test_overlap_sum_matches_brute_force_1d():
+@pytest.mark.parametrize("origins", [(0,), (1,), (-2,)])
+def test_overlap_sum_matches_brute_force_1d(origins):
     kernel = np.arange(1.0, 6.0)  # length 5
-    np.testing.assert_allclose(_overlap_sum((10,), kernel), _brute_overlap((10,), kernel))
+    np.testing.assert_allclose(_overlap_sum((10,), kernel, origins), _brute_overlap((10,), kernel, origins))
 
 
-def test_overlap_sum_matches_brute_force_2d():
+@pytest.mark.parametrize("origins", [(0, 0), (1, -1)])
+def test_overlap_sum_matches_brute_force_2d(origins):
     kernel = np.random.default_rng(7).random((3, 4))
-    np.testing.assert_allclose(_overlap_sum((6, 7), kernel), _brute_overlap((6, 7), kernel))
+    np.testing.assert_allclose(_overlap_sum((6, 7), kernel, origins), _brute_overlap((6, 7), kernel, origins))
 
 
 def test_iter_blocks_tile_the_batch_axes_exactly_once():

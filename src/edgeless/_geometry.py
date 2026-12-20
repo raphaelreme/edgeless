@@ -10,17 +10,22 @@ if TYPE_CHECKING:
     from edgeless._modes import PaddingMode
 
 
-def _kernel_reach(m: int) -> tuple[int, int]:
-    """How far output i reads before and after itself, with the centre at m // 2.
+def _kernel_reach(m: int, origin: int = 0) -> tuple[int, int]:
+    """How far output i reads before and after itself, with the centre at m // 2 + origin.
 
-    Tap j is applied to input[i + m//2 - j], so output i reads from
-    i - (m - 1 - m//2) to i + m//2.
+    Element j is applied to input[i + centre - j] (centre = m // 2 + origin), so output i reads from
+    i - (m - 1 - centre) to i + centre. With origin == 0 this is ndimage's default centre m // 2.
     """
-    centre = m // 2
+    centre = m // 2 + origin
     return m - 1 - centre, centre
 
 
-def _padded_shape(conv_shape: tuple[int, ...], kernel_shape: tuple[int, ...], mode: PaddingMode) -> tuple[int, ...]:
+def _padded_shape(
+    conv_shape: tuple[int, ...],
+    kernel_shape: tuple[int, ...],
+    mode: PaddingMode,
+    origins: tuple[int, ...],
+) -> tuple[int, ...]:
     """FFT length per axis, for a circular convolution equal to the wanted one.
 
     * 'wrap': L = n (circular convolution is periodic extension).
@@ -34,8 +39,8 @@ def _padded_shape(conv_shape: tuple[int, ...], kernel_shape: tuple[int, ...], mo
     Each dimension is extended up to the next fast length (see `scipy.fft.next_fast_length`.)
     """
     shape = []
-    for n, m in zip(conv_shape, kernel_shape, strict=True):
-        before, after = _kernel_reach(m)
+    for n, m, origin in zip(conv_shape, kernel_shape, origins, strict=True):
+        before, after = _kernel_reach(m, origin)
         if "wrap" in mode:
             shape.append(n)
             continue

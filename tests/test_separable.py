@@ -109,6 +109,18 @@ def test_constant_cval_separable_only_for_sum_one_kernels():
     np.testing.assert_allclose(sep_arb, manual, rtol=F64_RTOL, atol=F64_ATOL)  # == axis-by-axis
 
 
+def test_per_axis_origin_matches_axis_by_axis():
+    """Per-axis ``origin`` is forwarded to each 1-D convolve."""
+    rng = np.random.default_rng(41)
+    data = rng.standard_normal((30, 31))
+    k0, k1 = rng.standard_normal(4), rng.standard_normal(5)
+
+    result = separable_convolve(data, [k0, k1], mode="reflect", origin=(1, -2))
+    expected = convolve(data, k0, axes=(0,), mode="reflect", origin=1)
+    expected = convolve(expected, k1, axes=(1,), mode="reflect", origin=-2)
+    np.testing.assert_allclose(result, expected, rtol=F64_RTOL, atol=F64_ATOL)
+
+
 def test_per_axis_mode_and_cval():
     rng = np.random.default_rng(4)
     data = rng.standard_normal((30, 31))

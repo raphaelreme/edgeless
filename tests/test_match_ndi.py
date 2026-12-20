@@ -35,7 +35,9 @@ def make_arrays(data_shape, kernel_shape, *, seed=0, dtype=np.float64):
     return data, kernel
 
 
-def assert_matches_scipy(data, kernel, *, mode="constant", cval=0.0, axes=None, rtol=F64_RTOL, atol=F64_ATOL, **kwargs):
+def assert_matches_scipy(
+    data, kernel, *, mode="constant", cval=0.0, axes=None, origin=0, rtol=F64_RTOL, atol=F64_ATOL, **kwargs
+):
     """Assert ``edgeless.convolve`` matches ``scipy.ndimage.convolve`` for the same arguments.
 
     ``axes`` defaults to edgeless's default (the last ``kernel.ndim`` axes); scipy has no such
@@ -44,8 +46,8 @@ def assert_matches_scipy(data, kernel, *, mode="constant", cval=0.0, axes=None, 
     if axes is None:
         axes = tuple(range(data.ndim - kernel.ndim, data.ndim))
 
-    expected = ndi.convolve(data, kernel, mode=mode, cval=cval, axes=axes)
-    result = convolve(data, kernel, axes=axes, mode=mode, cval=cval, **kwargs)
+    expected = ndi.convolve(data, kernel, mode=mode, cval=cval, axes=axes, origin=origin)
+    result = convolve(data, kernel, axes=axes, mode=mode, cval=cval, origin=origin, **kwargs)
 
     np.testing.assert_allclose(result, expected, rtol=rtol, atol=atol)
     return result
@@ -98,6 +100,33 @@ def test_even_and_odd_kernel_sizes(data_shape, kernel_shape, mode):
 def test_constant_cval(cval):
     data, kernel = make_arrays((7, 8), (3, 4))
     assert_matches_scipy(data, kernel, mode="constant", cval=cval)
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("origin", [-1, 0, 1, (1, -1), (-2, 2)])
+def test_origin_matches_scipy(mode, origin):
+    # A scalar or per-axis origin shifts the kernel centre (m // 2 + origin) exactly like ndimage.
+    data, kernel = make_arrays((11, 12), (5, 5))
+    assert_matches_scipy(data, kernel, mode=mode, origin=origin)
+
+
+@pytest.mark.parametrize("origin", [2, -3])  # size-4 kernel range is -2 <= origin <= 1
+def test_origin_out_of_range_raises(origin):
+    data, kernel = make_arrays((9, 9), (4, 4))
+    with pytest.raises(ValueError, match="origin"):
+        convolve(data, kernel, origin=origin)
+
+
+def test_origin_non_integer_raises():
+    data, kernel = make_arrays((9, 9), (3, 3))
+    with pytest.raises(TypeError, match="origin"):
+        convolve(data, kernel, origin=1.5)  # type: ignore[arg-type]  # deliberately invalid
+
+
+def test_origin_sequence_length_mismatch_raises():
+    data, kernel = make_arrays((9, 9), (3, 3))
+    with pytest.raises(ValueError, match="origin"):
+        convolve(data, kernel, origin=(0, 0, 0))
 
 
 def test_ignore_mode_matches_scipy_zero():

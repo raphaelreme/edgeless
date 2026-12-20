@@ -33,7 +33,7 @@ def _source_indices(virtual: np.ndarray, n: int, mode: PaddingMode) -> np.ndarra
     raise ValueError(mode)
 
 
-def _extension_copies(n: int, padded: int, m: int, mode: PaddingMode) -> list[tuple[slice, slice]]:
+def _extension_copies(n: int, padded: int, m: int, mode: PaddingMode, origin: int = 0) -> list[tuple[slice, slice]]:
     """(destination, source) slice pairs that write the extension of one axis.
 
     The data occupies [0, n). Reads past the end (n, ..., n+after-1) are
@@ -41,9 +41,9 @@ def _extension_copies(n: int, padded: int, m: int, mode: PaddingMode) -> list[tu
     stored at the end of the buffer (L-before, ..., L-1), where the circular
     indexing of the FFT reads them. Consecutive positions whose sources are
     consecutive (step +1 or -1) or equal (step 0, 'nearest') are merged into
-    one slice copy.
+    one slice copy. ``origin`` shifts the reach (see :func:`_kernel_reach`).
     """
-    before, after = _kernel_reach(m)
+    before, after = _kernel_reach(m, origin)
     destinations = np.r_[np.arange(n, n + after), np.arange(padded - before, padded)]
     virtual = np.r_[np.arange(n, n + after), np.arange(-before, 0)]
     sources = _source_indices(virtual, n, mode)

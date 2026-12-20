@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,13 +11,15 @@ import numpy as np
 from edgeless._modes import _MODE_ALIASES
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from edgeless._modes import PaddingMode
 
 
 def _validate_kernel_and_axes(
-    data: np.ndarray, kernel: np.ndarray, axes: tuple[int, ...] | None
-) -> tuple[np.ndarray, tuple[int, ...]]:
-    """Check kernel/axes, normalize negative axes, squeeze size-1 kernel axes."""
+    data: np.ndarray, kernel: np.ndarray, axes: tuple[int, ...] | None, origin: int | Sequence[int]
+) -> tuple[np.ndarray, tuple[int, ...], tuple[int, ...]]:
+    """Check kernel/axes/origin, normalize negative axes, squeeze size-1 kernel axes (and their origin)."""
     if np.iscomplexobj(data) or np.iscomplexobj(kernel):
         raise TypeError("Only real data and kernel are supported")
 
@@ -34,9 +37,43 @@ def _validate_kernel_and_axes(
     if len(set(axes)) != len(axes):
         raise ValueError("Axes must be unique")
 
-    # Remove axes of size 1
-    axes = tuple(axes[d] for d, size in enumerate(kernel.shape) if size != 1)
-    return kernel.squeeze(), axes
+    origins = _validate_origin(origin, kernel.shape)
+
+    # Remove axes of size 1 (and their origin, necessarily 0: a size-1 axis has range [0, 0])
+    kept = [d for d, size in enumerate(kernel.shape) if size != 1]
+    axes = tuple(axes[d] for d in kept)
+    origins = tuple(origins[d] for d in kept)
+    return kernel.squeeze(), axes, origins
+
+
+def _validate_origin(origin: int | Sequence[int], kernel_shape: tuple[int, ...]) -> tuple[int, ...]:
+    """Per-axis integer origin in ndimage's range ``-(m // 2) <= origin <= (m - 1) // 2``.
+
+    A scalar applies to every axis. The range keeps the shifted centre ``m // 2 + origin`` inside
+    ``[0, m - 1]``, so the kernel reaches stay non-negative (see :func:`edgeless._geometry._kernel_reach`).
+    """
+    ndim = len(kernel_shape)
+    if isinstance(origin, Iterable) and not isinstance(origin, str):
+        origins = list(origin)
+        if len(origins) != ndim:
+            raise ValueError(f"`origin` must be an int or a sequence of length {ndim}, got length {len(origins)}")
+    else:
+        origins = [origin] * ndim
+
+    checked = []
+    for o, m in zip(origins, kernel_shape, strict=True):
+        if not isinstance(o, (int, np.integer)):
+            raise TypeError(f"`origin` must be integer(s), got {o!r}")
+
+        value = int(o)
+        lo, hi = -(m // 2), (m - 1) // 2
+        if not lo <= value <= hi:
+            raise ValueError(
+                f"`origin` {value} is out of range for a kernel of size {m}: must satisfy {lo} <= origin <= {hi}"
+            )
+
+        checked.append(value)
+    return tuple(checked)
 
 
 def _validate_mode(mode: PaddingMode) -> PaddingMode:
