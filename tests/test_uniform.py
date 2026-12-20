@@ -1,4 +1,4 @@
-"""Tests for ``edgeless.separable.uniform_filter``.
+"""Tests for ``edgeless.filters.uniform_filter``.
 
 A non-``'ignore'`` mode with no mask is a plain correlation, so it must match
 ``scipy.ndimage.uniform_filter`` (same box kernel, same boundary modes) across sizes (odd *and*
@@ -17,7 +17,7 @@ import pytest
 import scipy.ndimage as ndi
 
 from edgeless import correlate, uniform_filter
-from edgeless.separable import _uniform_kernel1d
+from edgeless.filters import _uniform_kernel1d
 
 # Same tolerances as test_match_ndi / test_gaussian.
 F64_RTOL, F64_ATOL = 1e-6, 1e-9

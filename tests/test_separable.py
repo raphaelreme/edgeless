@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from edgeless import convolve, separable_convolve
-from edgeless.separable import _gaussian_kernel1d
+from edgeless.filters import _gaussian_kernel1d
 
 F64_RTOL, F64_ATOL = 1e-6, 1e-9
 F32_RTOL, F32_ATOL = 1e-3, 1e-4

@@ -1,6 +1,7 @@
 """N-D 'same' FFT convolution: the engine behind :func:`convolve`.
 
-Provides the public :func:`convolve` function. See its own docstring for a more
+Provides the public :func:`convolve` and its cross-correlation counterpart :func:`correlate`
+(a convolution with a reversed kernel and a mapped origin). See their own docstrings for a more
 complete documentation.
 
 How each mode is computed with a circular FFT of length L per axis (rounded up

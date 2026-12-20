@@ -1,4 +1,4 @@
-"""Tests for ``edgeless.gaussian.gaussian_filter`` and ``convolve``'s ``output`` argument.
+"""Tests for ``edgeless.filters.gaussian_filter`` and ``convolve``'s ``output`` argument.
 
 A non-``'ignore'`` mode with no mask is a plain convolution, so it must match
 ``scipy.ndimage.gaussian_filter`` (same 1-D kernels, same boundary modes) across orders, modes,
@@ -18,7 +18,7 @@ import pytest
 import scipy.ndimage as ndi
 
 from edgeless import convolve, gaussian_filter
-from edgeless.separable import _gaussian_kernel1d
+from edgeless.filters import _gaussian_kernel1d
 
 # Same tolerances as test_match_ndi: ~1e-14 (float64) and ~1e-6 (float32) observed.
 F64_RTOL, F64_ATOL = 1e-6, 1e-9

@@ -11,9 +11,9 @@ Six public functions, re-exported here:
   per axis), the engine for any separable filter.
 * :func:`edgeless.separable.separable_correlate` -- the separable cross-correlation counterpart (one
   1-D ``correlate`` per axis).
-* :func:`edgeless.separable.gaussian_filter` -- a separable Gaussian filter layered on top, roughly
+* :func:`edgeless.filters.gaussian_filter` -- a separable Gaussian filter layered on top, roughly
   the ``scipy.ndimage.gaussian_filter`` interface.
-* :func:`edgeless.separable.uniform_filter` -- a separable uniform (box / moving-average) filter,
+* :func:`edgeless.filters.uniform_filter` -- a separable uniform (box / moving-average) filter,
   roughly the ``scipy.ndimage.uniform_filter`` interface.
 
 On top of ndimage, :func:`convolve` adds:
@@ -38,7 +38,8 @@ On top of ndimage, :func:`convolve` adds:
 import importlib.metadata
 
 from edgeless.convolve import convolve, correlate
-from edgeless.separable import gaussian_filter, separable_convolve, separable_correlate, uniform_filter
+from edgeless.filters import gaussian_filter, uniform_filter
+from edgeless.separable import separable_convolve, separable_correlate
 
 __all__ = [
     "convolve",
