@@ -18,6 +18,7 @@ Run everything with ``uv run python example/example.py``; each demo also writes 
 
 from __future__ import annotations
 
+import gc
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,12 +28,10 @@ import numpy as np
 import scipy.ndimage as ndi
 from PIL import Image  # type: ignore[import-untyped]
 
-from edgeless import gaussian_filter
+from edgeless import gaussian_filter, gaussian_laplace
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-    from edgeless._modes import PaddingMode
 
 IMAGES = Path(__file__).parent / "images"
 
@@ -46,6 +45,17 @@ def compute_time(f: Callable, n: int, *args: object, **kwargs: object) -> float:
         f(*args, **kwargs)
         elapsed += time.perf_counter() - start
     return elapsed / n
+
+
+def show_and_close(fig: plt.Figure) -> None:
+    """Show a figure, then free it (and its Tk objects).
+
+    Requires a ``gc.collect()`` because of close does not free (because of cycle probably).
+    Avoids ``RuntimeError: main thread is not in main loop`` + slowdown in the next example.
+    """
+    plt.show()
+    plt.close(fig)
+    gc.collect()
 
 
 def main_1d_normalized_blur():
@@ -127,12 +137,13 @@ def main_1d_normalized_blur():
 
     fig.tight_layout()
     fig.savefig(IMAGES / "signal_1d.png", dpi=120)
-    plt.show()
+    show_and_close(fig)
 
 
 def main_2d_image_blur():
     """Border-aware 2-D Gaussian blur of an RGB image (colour axis = batch), vs zero-padding."""
-    image = np.asarray(Image.open(IMAGES / "dog.jpeg"))  # (H, W, 3) uint8
+    with Image.open(IMAGES / "dog.jpeg") as im:
+        image = np.asarray(im)  # (H, W, 3) uint8
     sigma = 15.0
 
     # Blur only the two spatial axes (0, 1); the channel axis (2) is *not* in `axes`.
@@ -159,28 +170,7 @@ def main_2d_image_blur():
     fig.suptitle("2-D blur, only `mode` changes: zero-padding darkens the borders; the normalized default does not")
     fig.tight_layout()
     fig.savefig(IMAGES / "dog_blur.png", dpi=120)
-    plt.show()
-
-
-def laplacian_of_gaussian(
-    vol: np.ndarray, sigma: tuple[float, ...], axes: tuple[int, ...], mode: PaddingMode | None = None
-):
-    """Laplacian of Gaussian: sum over `axes` of the order-2 Gaussian derivative along each axis.
-
-    Identical to ``scipy.ndimage.gaussian_laplace`` for a given `mode`. With the default
-    ``mode=None`` each order-2 (derivative) axis auto-resolves to ``'reflect'`` and the order-0
-    (smoothing) axes stay border-aware (``'ignore'`` + normalize).
-    """
-    ndim = len(axes)
-    out = np.zeros_like(vol)
-    log = np.zeros_like(vol)
-    for i in range(ndim):
-        order = [0] * ndim
-        order[i] = 2
-        out = gaussian_filter(vol, sigma=sigma, order=order, axes=axes, mode=mode, output=out)
-        log += out
-
-    return log
+    show_and_close(fig)
 
 
 def main_3d_spot_detection():
@@ -204,24 +194,35 @@ def main_3d_spot_detection():
     volumes += 0.5 * rng.standard_normal(volumes.shape, dtype=np.float32)
 
     # One batched edgeless call (axis 0 chunked + parallelized) vs one equally-batched scipy call.
+    # mode=None keeps the border-aware default (derivative axes 'reflect', smoothing axes 'ignore').
     def edgeless_log():
-        return laplacian_of_gaussian(volumes, sigma, axes)
+        return gaussian_laplace(volumes, sigma, axes=axes, mode=None)
+
+    # separable=False builds the full LoG kernel for a single N-D convolution: usually faster (one
+    # data transform instead of ~d), at the cost of holding the whole spatial FFT at once.
+    def edgeless_log_single():
+        return gaussian_laplace(volumes, sigma, axes=axes, mode="reflect", separable=False)
 
     def scipy_log():
         return ndi.gaussian_laplace(volumes, sigma, axes=axes)
 
     # Correctness: with matched 'reflect' mode, edgeless reproduces scipy's LoG in the interior.
-    e0 = laplacian_of_gaussian(volumes[:1], sigma, axes)[0]
+    e0 = gaussian_laplace(volumes[:1], sigma, axes=axes, mode=None)[0]
     s0 = ndi.gaussian_laplace(volumes[0], sigma)
     interior = (slice(10, 40), slice(30, 270), slice(30, 270))
     matches = bool(np.allclose(e0[interior], s0[interior], rtol=1e-3, atol=1e-3))
 
     t_edgeless = compute_time(edgeless_log, 3)
+    t_single = compute_time(edgeless_log_single, 3)
     t_scipy = compute_time(scipy_log, 3)
     print(f"[3D] LoG on {batch} volumes of {(nz, ny, nx)}, sigma={sigma}")
-    print(f"[3D]   edgeless (one batched call):   {t_edgeless * 1e3:7.0f} ms")
-    print(f"[3D]   scipy.ndimage (one batched call): {t_scipy * 1e3:7.0f} ms")
-    print(f"[3D]   speedup: {t_scipy / t_edgeless:.1f}x   interior matches scipy: {matches}")
+    print(f"[3D]   edgeless separable (one batched call):  {t_edgeless * 1e3:7.0f} ms")
+    print(f"[3D]   edgeless single-conv (separable=False): {t_single * 1e3:7.0f} ms")
+    print(f"[3D]   scipy.ndimage (one batched call):       {t_scipy * 1e3:7.0f} ms")
+    print(
+        f"[3D]   speedup vs scipy: {t_scipy / t_edgeless:.1f}x separable / "
+        f"{t_scipy / t_single:.1f}x single   interior matches scipy: {matches}"
+    )
 
     # Bright blobs -> strong local MINIMA in the LoG. Detect per-volume minima below a threshold.
     log = edgeless_log()
@@ -250,7 +251,7 @@ def main_3d_spot_detection():
     )
     fig.tight_layout()
     fig.savefig(IMAGES / "log_spots.png", dpi=120)
-    plt.show()
+    show_and_close(fig)
 
 
 if __name__ == "__main__":

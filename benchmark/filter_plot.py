@@ -18,7 +18,7 @@ from benchmark import core
 from benchmark.filter_dataset import FILTERS
 
 # The x-axis is the filter's natural knob (per filtered axis).
-X_LABELS = {"gaussian": "sigma (per axis)", "uniform": "box size (per axis)"}
+X_LABELS = {"gaussian": "sigma (per axis)", "uniform": "box size (per axis)", "gaussian_laplace": "sigma (per axis)"}
 
 
 def main() -> None:

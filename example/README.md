@@ -50,15 +50,24 @@ dead-pixel / saturated regions the same way as for 1D examples.)
 ![Batched 3-D LoG spot detection](images/log_spots.png)
 
 A stack of **5 anisotropic volumes** `(5, 50, 300, 300)` with bright `~6×18×18` blobs
-(`sigma=(2, 6, 6)`, anisotropy 1/3). Spots are found with a **Laplacian of Gaussian** — the sum over
-the spatial axes of the order-2 Gaussian derivative along each axis (the same thing as
-`scipy.ndimage.gaussian_laplace`; each derivative axis auto-picks `mode="reflect"`). Bright blobs
-become strong *minima* in the LoG response (middle panel), detected and circled on the right.
+(`sigma=(2, 6, 6)`, anisotropy 1/3). Spots are found with **`edgeless.gaussian_laplace`** — a
+Laplacian of Gaussian, the sum over the spatial axes of the order-2 Gaussian derivative along each
+axis (the same thing as `scipy.ndimage.gaussian_laplace`). Bright blobs become strong *minima* in the LoG response (middle panel), detected and circled on the right.
 
-The whole batch is handled in a **single** `gaussian_filter` call with `axes=(1, 2, 3)`: axis 0 is a
-batch axis that edgeless chunks and runs across cores, and the FFT cost is **flat in kernel size**.
-scipy's separable passes instead grow with the kernel (here `17×49×49` voxels), so against one
-equally-batched `scipy.ndimage.gaussian_laplace` call (single-threaded) edgeless is **~5× faster** on
-this machine (edgeless `457 ms` vs scipy `2317 ms`) — the bigger the blobs, the wider the lead. It
-matches scipy's LoG in the interior (the demo asserts `np.allclose` there); only the borders differ,
-where edgeless stays border-aware. Absolute times are machine-specific; the ratio is the point.
+The whole batch is handled in a **single** `gaussian_laplace` call with `axes=(1, 2, 3)`: axis 0 is a
+batch axis that edgeless chunks and runs across cores, and the FFT cost is **flat in kernel size**
+(scipy's separable passes instead grow with the kernel, here `17×49×49` voxels). `gaussian_laplace`
+has two implementations: the default **separable** one (a `gaussian_filter` pass per spatial axis,
+summed) and, with **`separable=False`**, a single N-D convolution with the full LoG kernel — faster
+still (it transforms the data once instead of ~d times), at the cost of more memory. Against one
+equally-batched, single-threaded `scipy.ndimage.gaussian_laplace`, on this machine:
+
+| implementation | time | vs scipy |
+| --- | --- | --- |
+| edgeless, separable (default) | `493 ms` | 5.0× |
+| edgeless, `separable=False` (single N-D) | `233 ms` | 10.6× |
+| `scipy.ndimage.gaussian_laplace` | `2461 ms` | 1× |
+
+The bigger the blobs, the wider the lead. Absolute times are machine-specific; the ratio is the point.
+
+edgeless matches scipy's LoG (same default padding `mode="reflect"`). With `mode=None`, it uses a mix of border-aware filtering with reflect-padded derivative axes. As this is neither better nor worse than "reflect" padding for blob detections, edgeless default padding mode is "reflect" for `gaussian_laplace`.

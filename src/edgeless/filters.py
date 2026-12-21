@@ -14,17 +14,23 @@ Currently:
   match ``ndi.gaussian_filter``).
 * :func:`uniform_filter` -- a separable uniform (box / moving-average) filter, roughly the
   ``scipy.ndimage.uniform_filter`` interface.
+* :func:`gaussian_laplace` -- an N-D Laplacian of Gaussian (the sum over the filtered axes of the
+  order-2 Gaussian derivative), roughly the ``scipy.ndimage.gaussian_laplace`` interface. Offers a
+  separable implementation (``d`` order-2 :func:`gaussian_filter` passes, the default) and a faster
+  single :func:`edgeless.convolve.convolve` with the full Laplacian-of-Gaussian kernel.
 
 This module is expected to grow with further filters.
 """
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from edgeless._validation import _validate_invalid_mask
+from edgeless._validation import _validate_invalid_mask, _validate_mode, _validate_output
+from edgeless.convolve import convolve
 from edgeless.separable import _normalize_sequence, _resolve_axes, separable_convolve, separable_correlate
 
 if TYPE_CHECKING:
@@ -34,6 +40,12 @@ if TYPE_CHECKING:
 
 # Axes whose sigma is below this are treated as identity and skipped, as in scipy.ndimage.
 _SIGMA_EPS = 1e-15
+
+# A derivative (order >= 1) kernel must annihilate DC (sum ~ 0). :func:`gaussian_laplace` rejects a
+# filtered axis whose order-2 kernel leaks more than this fraction of its L1 weight into the sum
+# (|sum| > rtol * sum|.|), i.e. a sigma too small for the grid to resolve the Gaussian's curvature
+# (~ sigma < 0.5). Matches, loosely, the derivative detection in ``_check_kernel_for_normalization``.
+_DERIVATIVE_DC_RTOL = 1e-1
 
 
 def _gaussian_kernel1d(sigma: float, order: int, radius: int) -> np.ndarray:
@@ -393,3 +405,246 @@ def uniform_filter(  # noqa: PLR0913
         chunk_bytes=chunk_bytes,
         weight_rtol=weight_rtol,
     )
+
+
+def gaussian_laplace(  # noqa: PLR0913
+    data: np.ndarray,
+    sigma: float | Sequence[float],
+    *,
+    truncate: float | Sequence[float] = 4.0,
+    axes: tuple[int, ...] | None = None,
+    mode: PaddingMode | Sequence[PaddingMode | None] | None = "reflect",
+    cval: float | Sequence[float] = 0.0,
+    separable: bool = True,
+    output: np.ndarray | None = None,
+    workers: int | None = None,
+    chunk_bytes: int = 16 * 2**20,
+    weight_rtol: float | None = None,
+) -> np.ndarray:
+    """N-D Laplacian of Gaussian: the sum over the filtered axes of the order-2 Gaussian derivative.
+
+    Computes the same result as ``scipy.ndimage.gaussian_laplace`` (``sum_i d2/dx_i2`` of the
+    Gaussian-smoothed input) for its boundary modes, but through edgeless's :func:`convolve` -- so
+    it inherits the parallel block-FFT engine. Two equivalent implementations are available through
+    ``separable``:
+
+    * ``separable=True`` (the default): ``d`` separable order-2 Gaussian filters (one derivative
+      axis each) summed, i.e. ``d`` calls to :func:`gaussian_filter` (``d ** 2`` 1-D passes). Memory
+      stays bounded by ``chunk_bytes`` -- the non-convolved axes are chunked.
+    * ``separable=False``: builds the full N-D Laplacian-of-Gaussian kernel (the sum of the
+      per-axis outer products) and runs a *single* :func:`convolve`. This transforms the data once
+      instead of ``~d`` times, so it is **faster essentially everywhere** -- most in 3-D and with
+      large kernels (the FFT cost is flat in kernel size). The trade-off is memory: a single N-D
+      convolution cannot chunk its convolved (spatial) axes, so one large volume holds the full
+      padded buffer and spectrum at once (batch axes are still chunked). Prefer it unless a single
+      array is too large to transform whole.
+
+    The two paths give the same result (to FFT round-off) for a plain boundary mode; ``separable``
+    is purely a performance/memory choice there. The border-aware behaviors below (``mode=None`` or
+    ``'ignore'``) are only available with ``separable=True``.
+
+    Padding: ``mode`` defaults to a single ``'reflect'`` for every axis (matching
+    ``scipy.ndimage.gaussian_laplace``). It accepts a per-axis sequence and ``None``, forwarded to
+    :func:`gaussian_filter`: a ``None`` axis resolves to the border-aware default there
+    (``'reflect'`` for the derivative axis of each term, ``'ignore'`` + normalize for its smoothing
+    axes), so the border is re-weighted rather than darkened. Because that mixes modes per term it
+    is inherently separable; ``separable=False`` therefore requires a single *plain* mode and raises
+    on ``None``, ``'ignore'``, a non-uniform sequence, or ``'constant'`` with a non-zero ``cval``
+    (the single LoG kernel, which sums to ~0, pads a constant border differently from the separable
+    path).
+
+    No ``invalid_mask``: a mask only helps through normalization (``conv(data * valid) / conv(valid)``),
+    which is undefined for a derivative kernel (it sums to ~0). To Laplace-filter data with holes,
+    fill them first with a masked normalized :func:`gaussian_filter`, then take the Laplacian of the
+    filled array.
+
+    ``sigma``, ``truncate``, ``mode`` and ``cval`` may be given per axis (a sequence matching
+    ``axes``) or as a single value shared by all axes.
+
+    Args:
+        data (np.ndarray): Input d-dimensional array with any real dtype.
+            Shape: (n1, ..., nd), dtype: floating | integer.
+        sigma (float | Sequence[float]): Standard deviation of the Gaussian, as a single value for
+            every filtered axis or a sequence matching ``axes``. Each must be large enough for the
+            grid to resolve a second-derivative kernel (roughly ``>= 0.5``, see Raises).
+        truncate (float | Sequence[float]): Truncate the kernel at this many standard deviations
+            (the radius is ``int(truncate * sigma + 0.5)``).
+            Default: 4.0.
+        axes (tuple[int, ...] | None): Axes to filter (summed over). The Laplacian is taken over
+            exactly these axes; the others are left untouched.
+            Default: None (all axes).
+        mode (PaddingMode | Sequence[PaddingMode | None] | None): Boundary handling per axis (see
+            :func:`edgeless.convolve.convolve`). The default ``'reflect'`` matches
+            ``scipy.ndimage.gaussian_laplace``; ``None`` resolves to the border-aware default of
+            :func:`gaussian_filter` (requires ``separable=True``).
+            Default: ``'reflect'``.
+        cval (float | Sequence[float]): Value outside the array in ``'constant'`` mode. Must be finite.
+            Default: 0.0.
+        separable (bool): Pick the implementation. ``True`` (default): ``d`` separable filters,
+            memory-bounded. ``False``: one N-D convolution, faster but holds the whole spatial FFT
+            at once. See above.
+            Default: True.
+        output (np.ndarray | None): Destination to write into, instead of allocating. Must have
+            shape ``data.shape`` and the returned dtype (``float32`` for float32 and smaller data,
+            ``float64`` otherwise). May alias ``data``.
+            Default: None.
+        workers (int | None): Maximum number of threads, forwarded to :func:`edgeless.convolve.convolve`.
+            Default: None (all cores).
+        chunk_bytes (int): Memory budget of the FFT buffers, forwarded to :func:`edgeless.convolve.convolve`.
+            Default: 16 MiB.
+        weight_rtol (float | None): Normalization NaN threshold, forwarded to :func:`gaussian_filter`
+            (only used by a border-aware ``'ignore'``/``None`` axis, ``separable=True``).
+            Default: ``1000 * eps``.
+
+    Returns:
+        np.ndarray: Filtered array of shape ``data.shape``, float32 for float32 (and smaller) data,
+            float64 otherwise. With no filtered axis (empty ``axes``) the Laplacian is the empty sum,
+            i.e. all zeros.
+
+    Raises:
+        ValueError: If an axis is out of range or repeated, a ``sigma``/``truncate``/``mode``/``cval``
+            sequence does not match ``axes``, ``output`` does not have ``data.shape`` and the returned
+            dtype, a filtered axis has a ``sigma`` too small to form a second-derivative kernel (its
+            kernel does not annihilate DC: ``|sum| > 0.1 * sum|.|``, roughly ``sigma < 0.5``), or
+            ``separable=False`` is combined with ``mode=None``, ``mode='ignore'``, a non-uniform
+            ``mode``/``cval``, or ``mode='constant'`` with a non-zero ``cval``.
+
+    Examples:
+        Matches ``scipy.ndimage.gaussian_laplace`` with its boundary handling (a plain mode is a
+        standard convolution, so it equals ndimage):
+
+        >>> import numpy as np
+        >>> import scipy.ndimage as ndi
+        >>> rng = np.random.default_rng(0)
+        >>> vol = rng.standard_normal((16, 24, 24))
+        >>> out = gaussian_laplace(vol, sigma=2.0, mode="reflect")
+        >>> bool(np.allclose(out, ndi.gaussian_laplace(vol, sigma=2.0, mode="reflect")))
+        True
+
+        The faster single-convolution path gives the same result (``separable`` is a performance
+        choice for a plain mode):
+
+        >>> fast = gaussian_laplace(vol, sigma=2.0, mode="reflect", separable=False)
+        >>> bool(np.allclose(fast, out, rtol=1e-6, atol=1e-9))
+        True
+    """
+    data = np.asarray(data)
+
+    count = data.ndim if axes is None else len(axes)
+    axes = _resolve_axes(axes, data.ndim, count)
+    sigmas = _normalize_sequence(sigma, len(axes), "sigma")
+    truncates = _normalize_sequence(truncate, len(axes), "truncate")
+    modes: list[PaddingMode | None] = _normalize_sequence(mode, len(axes), "mode")
+    cvals = _normalize_sequence(cval, len(axes), "cval")
+
+    dtype = np.result_type(data.dtype, np.float32)
+    output = _validate_output(output, data.shape, dtype)
+
+    if not axes:  # the Laplacian over no axis is the empty sum: zeros (scipy returns a copy instead)
+        output[:] = 0
+        return output
+
+    # Every filtered axis is differentiated (order 2) in its own term, so each order-2 1-D kernel
+    # must actually behave like a derivative: annihilate DC (sum ~ 0). Below ~sigma 0.5 the grid
+    # under-samples the Gaussian's curvature and the kernel degenerates into a near-scaling (at
+    # sigma 0: radius 0 -> a size-1 [-1/sigma**2]). Reject, rather than silently returning garbage
+    # as scipy does (it skips sigma<=1e-15 and the term becomes a stray smoothed copy).
+    radii = [int(truncate * sigma + 0.5) for sigma, truncate in zip(sigmas, truncates, strict=True)]
+    kernel_order_2 = [_gaussian_kernel1d(sigma, 2, radius) for sigma, radius in zip(sigmas, radii, strict=True)]
+    for axis, sigma_, kernel in zip(axes, sigmas, kernel_order_2, strict=True):
+        leak = abs(kernel.sum()) / np.abs(kernel).sum()
+        if leak > _DERIVATIVE_DC_RTOL:
+            raise ValueError(
+                f"sigma={sigma_:g} is too small on axis {axis} to form a second-derivative kernel "
+                f"(DC leakage {leak:.2f} > {_DERIVATIVE_DC_RTOL}): use a larger sigma (>= ~0.5), or drop it."
+            )
+
+    if separable:
+        # Separable: the sum of d separable order-2 Gaussian filters (d ** 2 1-D passes).
+        # gaussian_filter resolves mode=None per term (order-2 axis -> 'reflect', order-0 axes ->
+        # 'ignore' + normalize). We accumulate straight into `output`; it may alias `data`, so copy
+        # the input first (we are about to zero output), then sum each term's scratch into it.
+        if np.may_share_memory(output, data):
+            data = data.copy()
+
+        output[:] = 0
+        scratch = np.empty(data.shape, dtype)
+        for i in range(len(axes)):
+            orders = [0] * len(axes)
+            orders[i] = 2
+            gaussian_filter(
+                data,
+                sigma=sigmas,
+                order=orders,
+                truncate=truncates,
+                axes=axes,
+                mode=modes,
+                cval=cvals,
+                output=scratch,
+                workers=workers,
+                chunk_bytes=chunk_bytes,
+                weight_rtol=weight_rtol,
+            )
+            output += scratch
+        return output
+
+    # Non-separable: one N-D convolution with the full Laplacian-of-Gaussian kernel -- the sum over
+    # axes i of the outer product of the order-2 kernel on axis i with the plain Gaussian on the
+    # others. It is symmetric (convolve == correlate, origin 0, no flip) and sums to ~0, hence
+    # normalize=False. A single convolution takes one plain mode (see _single_plain_mode).
+    mode = _validate_single_mode_and_cval(modes, cvals)
+
+    kernel_order_0 = [_gaussian_kernel1d(sigma_, 0, radius) for sigma_, radius in zip(sigmas, radii, strict=True)]
+    kernel = np.zeros(tuple(k.size for k in kernel_order_2))
+    for i in range(len(axes)):
+        parts = [kernel_order_2[i] if k == i else kernel_order_0[k] for k in range(len(axes))]
+        kernel += functools.reduce(np.multiply.outer, parts)
+
+    return convolve(
+        data,
+        kernel,
+        axes=axes,
+        mode=mode,
+        cval=cvals[0],
+        normalize=False,
+        output=output,
+        workers=workers,
+        chunk_bytes=chunk_bytes,
+        weight_rtol=weight_rtol,
+    )
+
+
+def _validate_single_mode_and_cval(modes: list[PaddingMode | None], cvals: list[float]) -> PaddingMode:
+    """The single plain boundary mode (and cval) the non-separable Laplacian path needs, or raise.
+
+    A single N-D convolution applies one mode uniformly, so per-axis ``mode``/``cval`` are rejected,
+    as are ``None`` and ``'ignore'`` (the border-aware / per-term resolutions only the separable
+    path can reproduce) and ``'constant'`` with a non-zero ``cval`` (the LoG kernel sums to ~0, so a
+    constant border is padded differently from the separable path). Assumes a non-empty filter.
+    """
+    if len(set(cvals)) > 1:
+        raise ValueError(f"`separable=False` needs one cval for all axes, got {cvals}; use separable=True.")
+
+    if len(set(modes)) > 1:
+        raise ValueError(f"`separable=False` needs one boundary mode for all axes, got {modes}; use separable=True.")
+
+    mode = modes[0]
+    if mode is None:
+        raise ValueError(
+            "`separable=False` needs an explicit single boundary mode, got mode=None (None selects the "
+            "border-aware per-axis default, which only the separable path can reproduce): pass a plain "
+            "mode like 'reflect', or use separable=True."
+        )
+    mode = _validate_mode(mode)
+    if mode == "ignore":
+        raise ValueError(
+            "`separable=False` cannot use mode='ignore' (its normalized border re-weighting is only "
+            "available in the separable path): pass a plain mode like 'reflect', or use separable=True."
+        )
+    if mode == "constant" and cvals[0] != 0.0:
+        raise ValueError(
+            "`separable=False` does not support mode='constant' with a non-zero cval: the single "
+            "Laplacian-of-Gaussian kernel pads the border differently from the separable path; use "
+            "separable=True, or cval=0."
+        )
+    return mode

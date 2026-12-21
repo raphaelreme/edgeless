@@ -69,7 +69,7 @@ MEMORY_YLIM_MB = (1e0, 1e3)
 
 # Filter suite: the two libraries sit within a narrow band (~67-98 MB), so pin memory to 10-200 MB
 # to stop the log scale exaggerating a small gap. Runtime is left to autoscale.
-FILTER_MEMORY_YLIM_MB = (10.0, 200.0)
+FILTER_MEMORY_YLIM_MB = (50.0, 1000.0)
 
 
 def time_callable(fn: Callable[[], np.ndarray], repeats: int) -> tuple[float, float, np.ndarray]:
