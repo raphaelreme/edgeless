@@ -27,6 +27,24 @@ all built on the same fast FFT engine.
 
 `normalize=True` divides each output by the sum of the kernel weights that land on **valid** samples — i.e. *not* the ignored outside (`mode="ignore"`) and *not* any `invalid_mask` samples. For the plain ndimage modes with no mask, every sample under the kernel is valid, so this just divides by the kernel sum.
 
+## Installation
+
+edgeless needs only **numpy** and **scipy**.
+
+### pip
+
+```bash
+pip install edgeless
+```
+
+### From source
+
+```bash
+git clone git@github.com:raphaelreme/edgeless.git  # OR https://github.com/raphaelreme/edgeless.git
+cd edgeless
+pip install .
+```
+
 ## Usage
 
 ```python
@@ -81,6 +99,15 @@ grad_mag = gaussian_gradient_magnitude(image, sigma=2.0)  # mode="reflect" by de
 - **Boundaries are handled per block, internally.** Each mode's padding is cut to the minimum the FFT needs, applied inside the engine. To get the same boundary handling out of `scipy.signal.fftconvolve` you'd have to pad the whole array yourself first, which is costly in time and memory.
 - **Normalization is cheap.** With no mask it is precomputed and applied directly — no second FFT. With a mask it costs one more FFT (of the validity map) that reuses the same buffers.
 
+## Benchmarks
+
+[`benchmark/`](benchmark/README.md) holds a reproducible suite that sweeps the kernel size (for `convolve`) and the filter's own knob — `sigma` / box `size` (for the filters) — and times/memory-profiles edgeless against both scipy backends (`float32`, all cores):
+
+- **vs `scipy.signal.fftconvolve`** (the fastest FFT baseline): roughly on par in 1-D, up to **~4×** faster in 2-D / 3-D and batched work — using **3–5× less memory** and with built-in boundary modes it lacks.
+- **vs `scipy.ndimage`**: the FFT cost is flat in kernel size while ndimage's direct passes climb, so the lead grows from **~2×** at small kernels to **~20–70×** at large `sigma` (the uniform box, ndimage's O(1) running sum, is the one modest case at ~1.5–3×).
+
+See the detailed write-ups and figures: the [convolution benchmark](benchmark/README.md#convolution-benchmark) and the [filter benchmark](benchmark/README.md#filter-benchmark). Reproduce with `uv run python -m benchmark.convolution_benchmark` / `uv run python -m benchmark.filter_benchmark`.
+
 ## Caveats — negative / derivative kernels with `normalize=True`
 
 Normalization divides by a sum of kernel weights, which is only well-behaved for **non-negative** kernels:
@@ -105,3 +132,13 @@ See the [`example/`](example/) folder (`uv run python example/example.py`) for t
 | 1-D border artifact & mask | 2-D border-aware blur | Batched 3-D LoG spots |
 |---|---|---|
 | ![1-D](example/images/signal_1d.png) | ![2-D](example/images/dog_blur.png) | ![3-D](example/images/log_spots.png) |
+
+## Contributing
+
+Contributions are very welcome — bug reports, documentation, examples, feature requests or code changes.
+See the [contributing guide](.github/CONTRIBUTING.md) for the dev setup (`uv`), the lint / type-check /
+test commands, and PR conventions. Feel free to open an issue or a draft PR.
+
+## License
+
+edgeless is released under the MIT License — see [LICENSE](LICENSE).
