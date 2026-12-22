@@ -18,6 +18,10 @@ Currently:
   order-2 Gaussian derivative), roughly the ``scipy.ndimage.gaussian_laplace`` interface. Offers a
   separable implementation (``d`` order-2 :func:`gaussian_filter` passes, the default) and a faster
   single :func:`edgeless.convolve.convolve` with the full Laplacian-of-Gaussian kernel.
+* :func:`gaussian_gradient_magnitude` -- an N-D gradient magnitude of a Gaussian (the square-root of
+  the sum over the filtered axes of the squared order-1 Gaussian derivative), roughly the
+  ``scipy.ndimage.gaussian_gradient_magnitude`` interface. A separable Gaussian-based filter built on
+  :func:`gaussian_filter`.
 
 This module is expected to grow with further filters.
 """
@@ -612,6 +616,169 @@ def gaussian_laplace(  # noqa: PLR0913
         chunk_bytes=chunk_bytes,
         weight_rtol=weight_rtol,
     )
+
+
+def gaussian_gradient_magnitude(  # noqa: PLR0913
+    data: np.ndarray,
+    sigma: float | Sequence[float],
+    *,
+    truncate: float | Sequence[float] = 4.0,
+    axes: tuple[int, ...] | None = None,
+    mode: PaddingMode | Sequence[PaddingMode | None] | None = "reflect",
+    cval: float | Sequence[float] = 0.0,
+    output: np.ndarray | None = None,
+    workers: int | None = None,
+    chunk_bytes: int = 16 * 2**20,
+    weight_rtol: float | None = None,
+) -> np.ndarray:
+    """N-D gradient magnitude of a Gaussian: ``sqrt(sum_i (d/dx_i)^2)`` of the Gaussian-smoothed input.
+
+    Computes the same result as ``scipy.ndimage.gaussian_gradient_magnitude`` for its boundary modes,
+    but through edgeless's :func:`convolve` -- so it inherits the parallel block-FFT engine. For each
+    filtered axis it takes the order-1 Gaussian derivative (order-0 smoothing on the other axes),
+    squares it, sums the squares over the filtered axes, then takes the square root.
+
+    A separable Gaussian-based filter: it is the sum of ``d`` separable order-1 Gaussian filters
+    (one derivative axis each, ``d ** 2`` 1-D passes through :func:`gaussian_filter`), each squared
+    and accumulated, then rooted. Memory stays bounded by ``chunk_bytes``: the per-term scratch and
+    the accumulator are the only extra full-size buffers, and ``output`` is written once at the end,
+    so it **may alias** ``data``.
+
+    Padding: ``mode`` defaults to a single ``'reflect'`` for every axis (matching
+    ``scipy.ndimage.gaussian_gradient_magnitude``). It accepts a per-axis sequence and ``None``,
+    forwarded to :func:`gaussian_filter`: a ``None`` axis resolves to the border-aware default there
+    (``'reflect'`` for the derivative axis of each term, ``'ignore'`` + normalize for its smoothing
+    axes), so the border is re-weighted rather than darkened.
+
+    No ``invalid_mask``: a mask only helps through normalization (``conv(data * valid) / conv(valid)``),
+    which is undefined for a derivative kernel (an order-1 kernel sums to ~0). To gradient-filter data
+    with holes, fill them first with a masked normalized :func:`gaussian_filter`, then take the
+    gradient magnitude of the filled array.
+
+    ``sigma``, ``truncate``, ``mode`` and ``cval`` may be given per axis (a sequence matching
+    ``axes``) or as a single value shared by all axes.
+
+    Args:
+        data (np.ndarray): Input d-dimensional array with any real dtype.
+            Shape: (n1, ..., nd), dtype: floating | integer.
+        sigma (float | Sequence[float]): Standard deviation of the Gaussian, as a single value for
+            every filtered axis or a sequence matching ``axes``. Each must be large enough for the
+            grid to resolve a first-derivative kernel (radius ``int(truncate * sigma + 0.5) >= 1``,
+            roughly ``>= 0.5 / truncate``; see Raises).
+        truncate (float | Sequence[float]): Truncate the kernel at this many standard deviations
+            (the radius is ``int(truncate * sigma + 0.5)``).
+            Default: 4.0.
+        axes (tuple[int, ...] | None): Axes to filter (take the gradient over). The gradient magnitude
+            is taken over exactly these axes; the others are left untouched (batch axes). This matches
+            ``scipy.ndimage.gaussian_gradient_magnitude`` when filtering every axis (``axes=None``);
+            for an axes subset edgeless leaves the other axes alone (scipy instead smooths them).
+            Default: None (all axes).
+        mode (PaddingMode | Sequence[PaddingMode | None] | None): Boundary handling per axis (see
+            :func:`edgeless.convolve.convolve`). The default ``'reflect'`` matches
+            ``scipy.ndimage.gaussian_gradient_magnitude``; ``None`` resolves to the border-aware
+            default of :func:`gaussian_filter`.
+            Default: ``'reflect'``.
+        cval (float | Sequence[float]): Value outside the array in ``'constant'`` mode. Must be finite.
+            Default: 0.0.
+        output (np.ndarray | None): Destination to write into, instead of allocating. Must have
+            shape ``data.shape`` and the returned dtype (``float32`` for float32 and smaller data,
+            ``float64`` otherwise). May alias ``data``.
+            Default: None.
+        workers (int | None): Maximum number of threads, forwarded to :func:`edgeless.convolve.convolve`.
+            Default: None (all cores).
+        chunk_bytes (int): Memory budget of the FFT buffers, forwarded to :func:`edgeless.convolve.convolve`.
+            Default: 16 MiB.
+        weight_rtol (float | None): Normalization NaN threshold, forwarded to :func:`gaussian_filter`
+            (only used by a border-aware ``'ignore'``/``None`` axis).
+            Default: ``1000 * eps``.
+
+    Returns:
+        np.ndarray: Filtered array of shape ``data.shape``, float32 for float32 (and smaller) data,
+            float64 otherwise. With no filtered axis (empty ``axes``) the gradient is empty, so the
+            magnitude is all zeros (scipy returns a copy of the input instead).
+
+    Raises:
+        ValueError: If an axis is out of range or repeated, a ``sigma``/``truncate``/``mode``/``cval``
+            sequence does not match ``axes``, ``output`` does not have ``data.shape`` and the returned
+            dtype, or a filtered axis has a ``sigma`` too small to form a first-derivative kernel (its
+            radius ``int(truncate * sigma + 0.5)`` collapses to 0, roughly ``sigma < 0.5 / truncate``
+            -- a single ``[0]`` kernel that would silently drop that axis).
+
+    Examples:
+        Matches ``scipy.ndimage.gaussian_gradient_magnitude`` with its boundary handling (a plain mode
+        is a standard convolution per term, so it equals ndimage):
+
+        >>> import numpy as np
+        >>> import scipy.ndimage as ndi
+        >>> rng = np.random.default_rng(0)
+        >>> image = rng.standard_normal((40, 50))
+        >>> out = gaussian_gradient_magnitude(image, sigma=2.0, mode="reflect")
+        >>> ref = ndi.gaussian_gradient_magnitude(image, sigma=2.0, mode="reflect")
+        >>> bool(np.allclose(out, ref, rtol=1e-6, atol=1e-9))
+        True
+
+        The gradient magnitude is non-negative everywhere:
+
+        >>> bool(out.min() >= 0.0)
+        True
+    """
+    data = np.asarray(data)
+
+    count = data.ndim if axes is None else len(axes)
+    axes = _resolve_axes(axes, data.ndim, count)
+    sigmas = _normalize_sequence(sigma, len(axes), "sigma")
+    truncates = _normalize_sequence(truncate, len(axes), "truncate")
+    modes: list[PaddingMode | None] = _normalize_sequence(mode, len(axes), "mode")
+    cvals = _normalize_sequence(cval, len(axes), "cval")
+
+    dtype = np.result_type(data.dtype, np.float32)
+    output = _validate_output(output, data.shape, dtype)
+
+    if not axes:  # no filtered axis: the gradient is empty, so its magnitude is 0 (scipy returns a copy)
+        output[:] = 0
+        return output
+
+    # Every filtered axis is differentiated (order 1). An order-1 Gaussian kernel is antisymmetric, so
+    # it annihilates DC for *any* resolvable radius -> unlike the order-2 kernel in gaussian_laplace,
+    # there is no DC-leakage to test. It only degenerates when the radius collapses to 0: the kernel
+    # becomes a single [0], the derivative term vanishes and that axis is silently dropped (scipy turns
+    # it into a stray smoothed copy). Reject a sigma too small to form a first-derivative kernel.
+    for axis, sigma_, truncate_ in zip(axes, sigmas, truncates, strict=True):
+        if int(truncate_ * sigma_ + 0.5) < 1:
+            raise ValueError(
+                f"sigma={sigma_:g} is too small on axis {axis} to form a first-derivative kernel "
+                f"(radius 0): use a larger sigma/truncate, or drop it."
+            )
+
+    # Sum of d separable order-1 Gaussian filters, squared, then rooted (d ** 2 1-D passes).
+    # gaussian_filter resolves mode=None per term (order-1 axis -> 'reflect', order-0 axes ->
+    # 'ignore' + normalize). We accumulate straight into `output`; it may alias `data`, so copy the
+    # input first (we are about to zero output), then add each term's squared scratch into it.
+    if np.may_share_memory(output, data):
+        data = data.copy()
+
+    output[:] = 0
+    scratch = np.empty(data.shape, dtype)
+    for i in range(len(axes)):
+        orders = [0] * len(axes)
+        orders[i] = 1
+        gaussian_filter(
+            data,
+            sigma=sigmas,
+            order=orders,
+            truncate=truncates,
+            axes=axes,
+            mode=modes,
+            cval=cvals,
+            output=scratch,
+            workers=workers,
+            chunk_bytes=chunk_bytes,
+            weight_rtol=weight_rtol,
+        )
+        scratch *= scratch  # square in place
+        output += scratch
+    np.sqrt(output, out=output)
+    return output
 
 
 def _validate_single_mode_and_cval(modes: list[PaddingMode | None], cvals: list[float]) -> PaddingMode:

@@ -32,8 +32,9 @@ if TYPE_CHECKING:
 
 TOTAL_ELEMENTS = 2**24  # total elements per input, shared by every dimension (see module docstring)
 
-# The filters compared, each sweeping its own natural knob (gaussian_laplace sweeps sigma like gaussian).
-FILTERS = ("gaussian", "uniform", "gaussian_laplace")
+# The filters compared, each sweeping its own natural knob (gaussian_laplace and
+# gaussian_gradient_magnitude sweep sigma like gaussian).
+FILTERS = ("gaussian", "uniform", "gaussian_laplace", "gaussian_gradient_magnitude")
 
 # Per-filter x-axis sweep (per axis); kernels larger than the extent are kept (see kernel_size).
 GAUSSIAN_SIGMAS = (0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0)
@@ -64,17 +65,18 @@ assert all(dim.batch * dim.extent**dim.conv_ndim == TOTAL_ELEMENTS for dim in DI
 
 
 def param_sweep(filter_name: str) -> tuple[float, ...]:
-    """The default x-axis sweep (sigmas for ``gaussian``/``gaussian_laplace``, sizes for the ``uniform`` box)."""
+    """The default x-axis sweep (sigmas for the Gaussian family, sizes for the ``uniform`` box)."""
     return UNIFORM_SIZES if filter_name == "uniform" else GAUSSIAN_SIGMAS
 
 
 def kernel_size(filter_name: str, param: float) -> int:
     """1-D kernel length the filter builds for ``param`` (recorded per point for annotation).
 
-    Gaussian (and ``gaussian_laplace``): ``2 * int(truncate * sigma + 0.5) + 1`` with the default
-    ``truncate=4`` (matching :func:`edgeless.filters.gaussian_filter` and ``scipy.ndimage``). Box:
-    ``size`` itself. The sweep does not skip kernels larger than the extent -- both libraries handle
-    those (reflect folds the signal) and still agree, so every dimension runs the full sweep.
+    Gaussian family (``gaussian`` / ``gaussian_laplace`` / ``gaussian_gradient_magnitude``):
+    ``2 * int(truncate * sigma + 0.5) + 1`` with the default ``truncate=4`` (matching
+    :func:`edgeless.filters.gaussian_filter` and ``scipy.ndimage``). Box: ``size`` itself. The sweep
+    does not skip kernels larger than the extent -- both libraries handle those (reflect folds the
+    signal) and still agree, so every dimension runs the full sweep.
     """
     if filter_name == "uniform":
         return int(param)

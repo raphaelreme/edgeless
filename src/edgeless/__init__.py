@@ -1,6 +1,6 @@
 """edgeless: a fast, FFT-based N-D convolution that handles the outside of your data properly.
 
-Seven public functions, re-exported here:
+Eight public functions, re-exported here:
 
 * :func:`edgeless.convolve.convolve` -- a "same"-size N-D convolution matching
   ``scipy.ndimage.convolve`` on its boundary modes, computed with FFTs (so the cost barely depends
@@ -18,6 +18,9 @@ Seven public functions, re-exported here:
 * :func:`edgeless.filters.gaussian_laplace` -- an N-D Laplacian of Gaussian (sum of order-2 Gaussian
   derivatives), roughly the ``scipy.ndimage.gaussian_laplace`` interface, with a separable (default)
   and a faster single-convolution implementation.
+* :func:`edgeless.filters.gaussian_gradient_magnitude` -- an N-D gradient magnitude of a Gaussian
+  (root of the summed squared order-1 Gaussian derivatives), roughly the
+  ``scipy.ndimage.gaussian_gradient_magnitude`` interface.
 
 On top of ndimage, :func:`convolve` adds:
 
@@ -41,13 +44,14 @@ On top of ndimage, :func:`convolve` adds:
 import importlib.metadata
 
 from edgeless.convolve import convolve, correlate
-from edgeless.filters import gaussian_filter, gaussian_laplace, uniform_filter
+from edgeless.filters import gaussian_filter, gaussian_gradient_magnitude, gaussian_laplace, uniform_filter
 from edgeless.separable import separable_convolve, separable_correlate
 
 __all__ = [
     "convolve",
     "correlate",
     "gaussian_filter",
+    "gaussian_gradient_magnitude",
     "gaussian_laplace",
     "separable_convolve",
     "separable_correlate",

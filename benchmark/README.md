@@ -185,9 +185,10 @@ with its explicit padded copy) to sit well above `ndimage`.
 # Filter benchmark
 
 Runtime/memory comparison of `edgeless`'s concrete filters (`gaussian_filter`, `uniform_filter`,
-`gaussian_laplace`) against their `scipy.ndimage` counterparts. Where the convolution suite sweeps the
-*kernel*, this one sweeps the **filter's own knob** — `sigma` for the Gaussian (and its Laplacian), box
-`size` for the uniform — and overlays the three dimensions (1-D / 2-D / 3-D) on a single figure per filter.
+`gaussian_laplace`, `gaussian_gradient_magnitude`) against their `scipy.ndimage` counterparts. Where
+the convolution suite sweeps the *kernel*, this one sweeps the **filter's own knob** — `sigma` for the
+Gaussian (and its Laplacian / gradient magnitude), box `size` for the uniform — and overlays the three
+dimensions (1-D / 2-D / 3-D) on a single figure per filter.
 
 ## Methods (six curves per figure)
 
@@ -197,13 +198,22 @@ separable convolution/correlation equal to `scipy.ndimage` (pinned by `tests/`, 
 time with an `allclose` on the warm-up result) — so the gap is purely the implementation: edgeless's
 parallel block-FFT engine vs ndimage's direct separable correlation (`gaussian`) / O(1)-per-sample
 running-sum box (`uniform`) / sum of `d` separable order-2 Gaussian passes (`gaussian_laplace`, run
-with the default `separable=True`, so both sides share the same `d`-pass structure).
+with the default `separable=True`, so both sides share the same `d`-pass structure) / root of the
+summed squared `d` order-1 Gaussian passes (`gaussian_gradient_magnitude`).
+
+One quirk for `gaussian_gradient_magnitude`, due to a **scipy bug**
+([scipy#27349](https://github.com/scipy/scipy/issues/27349)): it does not forward `axes` to its
+internal `gaussian_filter` calls, so (unlike its own `gaussian_laplace`) an `axes` subset *smooths*
+the unfiltered batch axis. The ndimage call works around it with a full-length `sigma` that is 0 off
+the filtered axes (scipy skips `sigma<=1e-15`), leaving the batch axis alone and computing the
+identical result as edgeless. This can be dropped once scipy is fixed (a plain `sigma` will suffice).
 
 | | edgeless | scipy.ndimage |
 |---|---|---|
 | `gaussian_filter` | `edgeless.gaussian_filter(…, mode="reflect")` | `ndi.gaussian_filter(…, mode="reflect")` |
 | `uniform_filter` | `edgeless.uniform_filter(…, mode="reflect")` | `ndi.uniform_filter(…, mode="reflect")` |
 | `gaussian_laplace` | `edgeless.gaussian_laplace(…, mode="reflect", separable=True)` | `ndi.gaussian_laplace(…, mode="reflect")` |
+| `gaussian_gradient_magnitude` | `edgeless.gaussian_gradient_magnitude(…, mode="reflect")` | `ndi.gaussian_gradient_magnitude(…, mode="reflect")` |
 
 **Colour encodes the library** (blue ndimage, red edgeless — as in the convolution plots), **line
 style and marker the dimension** (solid ○ 1-D, dashed □ 2-D, dotted △ 3-D) — so the two curves of a
@@ -240,6 +250,21 @@ edgeless still matches `scipy.ndimage` exactly there.)
 From one `float32` run on all cores (`--max-time 2s`). Absolute times are machine-specific; the curve
 *shapes* and the *ratios* are the point.
 
+### Take-home
+
+- **edgeless is faster across every filter and nearly every parameter**, because its FFT cost is
+  **flat in kernel size** while `scipy.ndimage`'s direct / separable passes climb with it. For the
+  Gaussian and its two derivative filters the lead grows from **~2×** at small kernels to **~20–70×**
+  at large ones; the uniform box is the one modest case (ndimage's running sum is also ~flat, so it's
+  **~1.5–3×**, from parallelism alone). The only case ndimage can edge it is a **1-D filter with a
+  tiny kernel** (`size ≤ 5` / `sigma ≤ ~0.5`), where a direct pass can beat a single cold FFT.
+- **ndimage is usually lighter on memory** (edgeless holds padded FFT buffers). Both footprints are
+  essentially **flat in kernel size** — until the kernel outgrows the input extent, where edgeless's
+  padded transform grows. The exception is the two **3-D derivative filters** (`gaussian_laplace`,
+  `gaussian_gradient_magnitude`), where edgeless's flat ~150 MB drops *below* ndimage's growing
+  footprint. (A very long 1-D signal also inflates edgeless's buffers, so ndimage can win on both
+  memory and time for long signals with tiny kernels.)
+
 ### Gaussian
 
 - **edgeless is flat in `sigma` while the kernel fits the extent; ndimage climbs steeply throughout.**
@@ -252,6 +277,9 @@ From one `float32` run on all cores (`--max-time 2s`). Absolute times are machin
   **2.3×** in 2-D, **3.0×** in 3-D) thanks to parallelization — and the lead explodes with `sigma` thanks to the FFT: at the largest point each
   dim reaches, **~71×** in 1-D (σ=64: 58 ms vs 4.1 s), **~37×** in 2-D (σ=32: 98 ms vs 3.7 s), **~14×**
   in 3-D (σ=16: 179 ms vs 2.5 s). ndimage early-stops past those (σ≥32 in 2-D, σ≥16 in 3-D).
+- **Memory: ndimage is leaner (~64 MB ≈ the input) and flat; edgeless is flat too at ~85–90 MB**
+  (~1.4× the input, its FFT buffers), comparable across all three dims thanks to the equal-total
+  sizing and chunking — no single-volume blow-up even for the `batch=1` 3-D volume.
 
 ### Uniform
 
@@ -264,6 +292,8 @@ From one `float32` run on all cores (`--max-time 2s`). Absolute times are machin
 - **2-D: edgeless wins ~1.8–3.4×** (size 3: 66 ms vs 227 ms; size 513: 139 ms vs 256 ms).
 - **3-D: edgeless wins ~1.5–2.9×** throughout (size 3: 91 ms vs 261 ms; size 513: 248 ms vs 376 ms) —
   no crossover at this 256³ single-volume shape.
+- **Memory: same picture as the Gaussian** — ndimage flat ~64 MB (≈ the input), edgeless flat
+  ~85–90 MB across all three dims (its FFT buffers, kept bounded by chunking).
 
 ### Gaussian–Laplace
 
@@ -276,6 +306,10 @@ edgeless's FFT stays flat. Both edgeless implementations are compared (scipy is 
   sweep, rising only where the padded transform grows — while scipy climbs: **1-D ~1.9× (σ=1) → ~34×
   (σ=32: 51 ms vs 1.7 s)**, **2-D ~1.8× (σ=0.5) → ~21× (σ=16: 154 ms vs 3.3 s)**, **3-D ~2.5–5.4×**
   where scipy still runs (it early-stops past σ=16 in 2-D, σ=4 in 3-D).
+- **Memory (default `separable=True`): flat ~155 MB — the same behavior as `gaussian_gradient_magnitude`**
+  (both keep two full-size buffers, the accumulator and the per-term scratch). ndimage grows with
+  dimension (~65 / 129 / 193 MB for 1-D/2-D/3-D), so edgeless is heavier in 1-D/2-D but **leaner in
+  3-D** (~150 vs 193 MB).
 - **`separable=False` (one N-D convolution) is faster still in the common regime — but memory-bound.**
   One forward/inverse FFT instead of `d` beats the separable path by **~1.3× (1-D)**, **~2.1× (2-D)**
   and **~2–3.4× (3-D, small–moderate σ)**, and in **1-D it is also leaner** (~96 MB vs ~163 MB). The
@@ -286,16 +320,26 @@ edgeless's FFT stays flat. Both edgeless implementations are compared (scipy is 
   `separable=False` for 1-D/2-D and small–moderate 3-D kernels; keep the default for large 3-D kernels
   or tight memory.
 
-### Memory
+### Gaussian gradient magnitude
 
-- **ndimage is the leaner of the two and flat** (~67–68 MB ≈ the 64 MiB input) in every case, for
-  the gaussian and uniform filters (gaussian_laplace memory is covered in its own section above).
-- **edgeless is flat in the knob and — the point of the equal-total sizing — comparable across all
-  three dims** (~86–98 MB, ~1.4× the input). Chunking keeps the peak bounded even where runtime
-  climbs and even for the `batch=1` 3-D volume: because the filter is separable, each 1-D pass chunks
-  over the other spatial axes (~256·256 slices), so there is no single-volume blow-up.
-- A large 1-D input (> 10**6 elements) may increase a lot the memory used by edgeless (not shown here). Because of this,
-  ndimage may outperform edgeless on very long signal and very small kernels (or with its running sum algorithm).
+`gaussian_gradient_magnitude` is the root of the summed squared order-1 Gaussian derivatives — the
+same `d`-separable-pass structure as the default (separable) `gaussian_laplace` (order 1 instead of 2,
+squared and rooted instead of summed), with no single-kernel variant since the square-sum-root is
+non-linear. So, like the Gaussian and its Laplacian, scipy's cost climbs with the `≈8σ` kernel while
+edgeless's FFT stays flat.
+
+- **edgeless is flat in `sigma`; ndimage climbs steeply throughout.** edgeless holds **~58 ms** (1-D,
+  after the cold first point) / **~140 ms** (2-D) / **~370 ms** (3-D) over most of the sweep, rising
+  only at the top where the padded transform grows (3-D ~0.6–1.0 s for σ≥8).
+- **edgeless wins at essentially every `sigma`, and the lead explodes with the kernel.** 1-D: from a
+  near-tie at the smallest σ (σ=0.5: 67 ms vs 61 ms — the one point ndimage edges, edgeless's cold
+  first point) to **~57× at σ=64 (60 ms vs 3.4 s)**. 2-D: **~2.3× (σ=0.5) → ~20× (σ=16: 147 ms vs
+  3.0 s)**. 3-D: **~3.2× (σ=0.5) → ~5.3× (σ=4: 389 ms vs 2.1 s)**. ndimage early-stops past σ=16 (2-D)
+  and σ=4 (3-D).
+- **Memory: edgeless is flat (~150 MB) in every dim; ndimage grows with dimension** (~65 MB 1-D /
+  ~129 MB 2-D / ~193 MB 3-D). edgeless's floor is higher than its Gaussian/uniform filters (~90 MB)
+  because it holds two full-size buffers — the squared accumulator and the per-term scratch — but it
+  stays flat in `sigma` and crosses *under* ndimage in 3-D (146 vs 193 MB).
 
 ### Figures
 
@@ -304,6 +348,7 @@ edgeless's FFT stays flat. Both edgeless implementations are compared (scipy is 
 | Gaussian | ![gaussian runtime](images/filter_gaussian.svg) | ![gaussian memory](images/filter_gaussian_memory.svg) |
 | Uniform | ![uniform runtime](images/filter_uniform.svg) | ![uniform memory](images/filter_uniform_memory.svg) |
 | Gaussian–Laplace (separable) | ![gaussian_laplace runtime](images/filter_gaussian_laplace.svg) | ![gaussian_laplace memory](images/filter_gaussian_laplace_memory.svg) |
+| Gaussian gradient magnitude | ![gaussian_gradient_magnitude runtime](images/filter_gaussian_gradient_magnitude.svg) | ![gaussian_gradient_magnitude memory](images/filter_gaussian_gradient_magnitude_memory.svg) |
 
 ## Reproduce
 

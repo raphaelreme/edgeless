@@ -23,9 +23,9 @@ from benchmark.filter_methods import build_filter_methods
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--filter", required=True, help="'gaussian', 'uniform' or 'gaussian_laplace'")
+    parser.add_argument("--filter", required=True, help="one of benchmark.filter_dataset.FILTERS")
     parser.add_argument("--dim", required=True, help="'1d', '2d' or '3d'")
-    parser.add_argument("--param", type=float, required=True, help="sigma (gaussian[_laplace]) or size (uniform)")
+    parser.add_argument("--param", type=float, required=True, help="sigma (Gaussian family) or size (uniform)")
     parser.add_argument("--library", required=True, help="'edgeless' or 'ndimage'")
     parser.add_argument("--dtype", choices=["float32", "float64"], default="float32")
     parser.add_argument("--workers", type=int, default=-1, help="edgeless FFT threads (-1 = all cores)")

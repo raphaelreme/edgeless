@@ -21,7 +21,7 @@ all built on the same fast FFT engine.
 - **Every `scipy.ndimage` mode**, with ndimage's conventions: a "same"-size output and kernel centre at `kernel[m // 2]`. For these modes normalization simply divides by the kernel sum.
 - **Always returns float** (`float32` for `float32`-and-smaller input, else `float64`), and respects your `axes` order.
 - **Batched, chunked, multithreaded** — axes you don't convolve over are batch axes, split into memory-bounded blocks and spread across your CPU cores.
-- **Separable filtering** — `separable_convolve` applies a list of 1-D kernels, one per axis (reusing a single buffer), so an N-D separable filter costs N 1-D convolutions instead of one big N-D one. It's the engine behind `gaussian_filter`, `uniform_filter` (a box / moving-average filter) and `gaussian_laplace` (a Laplacian of Gaussian), and the building block for your own separable filters.
+- **Separable filtering** — `separable_convolve` applies a list of 1-D kernels, one per axis (reusing a single buffer), so an N-D separable filter costs N 1-D convolutions instead of one big N-D one. It's the engine behind `gaussian_filter`, `uniform_filter` (a box / moving-average filter), `gaussian_laplace` (a Laplacian of Gaussian) and `gaussian_gradient_magnitude` (a gradient magnitude of a Gaussian), and the building block for your own separable filters.
 
 ### What "normalize" means
 
@@ -31,7 +31,15 @@ all built on the same fast FFT engine.
 
 ```python
 import numpy as np
-from edgeless import convolve, correlate, gaussian_filter, gaussian_laplace, separable_convolve, uniform_filter
+from edgeless import (
+    convolve,
+    correlate,
+    gaussian_filter,
+    gaussian_gradient_magnitude,
+    gaussian_laplace,
+    separable_convolve,
+    uniform_filter,
+)
 
 image = 1.0 + np.random.default_rng(0).random((256, 256))
 
@@ -60,6 +68,10 @@ averaged = uniform_filter(image, size=5)  # mode="ignore", normalized moving ave
 # kernel for a single, usually faster, N-D convolution (at the cost of more memory).
 log = gaussian_laplace(image, sigma=2.0)  # separable, mode="reflect" by default
 log_fast = gaussian_laplace(image, sigma=2.0, separable=False)
+
+# Gradient magnitude of a Gaussian (like scipy.ndimage.gaussian_gradient_magnitude): the root of the
+# summed squared order-1 derivatives (Separable)
+grad_mag = gaussian_gradient_magnitude(image, sigma=2.0)  # mode="reflect" by default
 ```
 
 ## Why it's fast (and light)
