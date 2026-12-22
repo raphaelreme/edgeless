@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1]
+
+### Added
+
+- **`gaussian_gradient_magnitude`** — an N-D gradient magnitude of a Gaussian (the root of the summed
+  squared order-1 Gaussian derivatives) matching `scipy.ndimage.gaussian_gradient_magnitude`. Always
+  separable (the square-sum-root is non-linear, so there is no single-convolution form), built on
+  `gaussian_filter`. The public API grows from seven to eight functions.
+
 ## [0.2.0] - 2026-12-21
 
 This release grows the public API from two functions (`convolve`, `gaussian_filter`) to seven,
